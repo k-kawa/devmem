@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Timelike, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -78,7 +78,7 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 macro_rules! text_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, clap::ValueEnum)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, clap::ValueEnum)]
         #[serde(rename_all = "lowercase")]
         #[value(rename_all = "lowercase")]
         pub enum $name { $($variant),+ }
@@ -189,6 +189,18 @@ fn migrate(conn: &mut Connection) -> Result<()> {
 /// compared with DATETIME columns as text.
 pub fn to_sqlite_ts(t: DateTime<Utc>) -> String {
     t.format(SQLITE_TS_FORMAT).to_string()
+}
+
+/// Upper bound for a half-open `[from, to)` filter on DATETIME columns.
+/// Stored values are truncated to whole seconds, so a row written during the
+/// current second must still count as before `to`: round `to` up.
+fn upper_bound_ts(to: DateTime<Utc>) -> String {
+    let floor = to.with_nanosecond(0).unwrap_or(to);
+    to_sqlite_ts(if floor < to {
+        floor + chrono::Duration::seconds(1)
+    } else {
+        to
+    })
 }
 
 /// Parses a DATETIME column value written by `CURRENT_TIMESTAMP`.
@@ -367,7 +379,7 @@ pub fn list_runs(
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(
-        params![to_sqlite_ts(from), to_sqlite_ts(to), project],
+        params![to_sqlite_ts(from), upper_bound_ts(to), project],
         run_from_row,
     )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -515,7 +527,7 @@ pub fn list_annotations(
           ORDER BY created_at, id",
     )?;
     let rows = stmt.query_map(
-        params![to_sqlite_ts(from), to_sqlite_ts(to), project],
+        params![to_sqlite_ts(from), upper_bound_ts(to), project],
         |row| {
             let category: String = row.get(2)?;
             let created_at: String = row.get(4)?;
@@ -805,6 +817,22 @@ pub(crate) mod tests {
             assert_eq!(m.as_str().parse::<Mode>().unwrap(), m);
         }
         assert!("gemini".parse::<Agent>().is_err());
+    }
+
+    #[test]
+    fn upper_bound_includes_the_current_second() {
+        let t = parse_sqlite_ts("2026-12-22 08:30:00").unwrap();
+        assert_eq!(upper_bound_ts(t), "2026-12-22 08:30:00");
+        let t = t + chrono::Duration::milliseconds(300);
+        assert_eq!(upper_bound_ts(t), "2026-12-22 08:30:01");
+
+        let (_dir, conn) = temp_db();
+        insert_run(&conn, &sample_run("r1")).unwrap();
+        insert_annotation(&conn, None, Category::Rules, "x").unwrap();
+        let now = Utc::now();
+        let from = now - chrono::Duration::minutes(1);
+        assert_eq!(list_runs(&conn, from, now, None).unwrap().len(), 1);
+        assert_eq!(list_annotations(&conn, from, now, None).unwrap().len(), 1);
     }
 
     #[test]

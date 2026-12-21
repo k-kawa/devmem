@@ -1,6 +1,7 @@
 //! devmem: measure how efficiently you use coding agents and improve your
 //! rules, workflow and tool choices from the data. See docs/spec.md.
 
+mod analytics;
 mod db;
 mod otel;
 mod report;
@@ -113,7 +114,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 agent_args,
             });
         }
-        Command::Stats { .. } | Command::Report { .. } => {
+        Command::Report { days, project } => {
+            let conn = db::open_default()?;
+            report::report(&conn, days, project.as_deref())?;
+        }
+        Command::Stats { .. } => {
             bail!("not implemented yet")
         }
     }

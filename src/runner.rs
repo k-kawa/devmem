@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
+use crate::analytics;
 use crate::db::{self, Agent, FinishRun, Mode, NewRun, RunStatus};
 use crate::otel::Receiver;
 
@@ -339,7 +340,10 @@ async fn run_async(opts: RunOptions) -> Result<ExitCode> {
         },
     )?;
 
-    eprintln!("{}", summary_line(&conn, &run_id, added, deleted)?);
+    match analytics::run_summary_line(&conn, &run_id) {
+        Ok(line) => eprintln!("{line}"),
+        Err(e) => eprintln!("[devmem] ■ Saved (summary unavailable: {e:#})"),
+    }
     Ok(exit_code(&status))
 }
 
@@ -402,19 +406,6 @@ fn exit_code(status: &ExitStatus) -> ExitCode {
         .or_else(|| exit_signal(status).map(|s| 128 + s))
         .unwrap_or(1);
     ExitCode::from(u8::try_from(code).unwrap_or(1))
-}
-
-fn summary_line(
-    conn: &rusqlite::Connection,
-    run_id: &str,
-    added: i64,
-    deleted: i64,
-) -> Result<String> {
-    let events = db::events_for_runs(conn, &[run_id])?;
-    Ok(format!(
-        "[devmem] ■ Saved: {} events · +{added}/-{deleted} lines",
-        events.len()
-    ))
 }
 
 #[cfg(test)]

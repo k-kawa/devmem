@@ -205,6 +205,24 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
    * `annotations`（`devmem note`）の日時、または `runs.rules_hash` が切り替わった日時を境界線として、変更前後（例：前後7日間または前後10セッション）の平均ターン数・コスト・キャッシュヒット率・沼り率を並べて比較する。
    * 同一 `branch` で `plan` → `edit` を行った作業と、いきなり `edit` に入った作業のトータルコスト・介入回数の比較も提供する。
 
+### 5.3 判定の細則（実装で決めたこと）
+
+* **セッション**：`(run_id, agent_session_id)` ごとに 1 セッション。`agent_session_id` がない行は、その Run のセッションが 1 つだけならそこに含める。
+* **ターン**：`user_prompt` が新しいターンを始める。最初の `user_prompt` より前のイベント（`codex.conversation_starts` など）は 1 ターン目に含める。プロンプトのないセッションは 1 ターンとして数える。
+* **エージェント別の正規化**：
+  * Claude Code：`api_request` の `input_tokens` / `output_tokens` / `cache_read_tokens` / `cache_creation_tokens` / `cost_usd` / `duration_ms`。
+  * Codex：トークンは `codex.sse_event`（`event.kind = response.completed`）の `input_token_count` / `cached_token_count` / `output_token_count` から取る（`codex.*token_usage` 形式のイベントも同じ扱い）。OpenAI 方式では入力にキャッシュ分が含まれるため、`input = input_token_count - cached_token_count`、`cache_read = cached_token_count` に直してキャッシュヒット率の式を揃える。Codex は `cost_usd` を出さないため、コストは `$0` として扱う。
+  * 人間の介入：`tool_decision` の `source` が `user` で始まるもの（Claude: `user_temporary` / `user_permanent` / `user_reject` / `user_abort`、Codex: `user`）。拒否は Claude の `user_reject` と Codex の人間による `denied`、中断は `user_abort` と `abort`。
+  * MCP / スキル：ツール名 `mcp__<server>__<tool>`、または `tool_parameters`（`OTEL_LOG_TOOL_DETAILS=1`）の `mcp_server_name` / `mcp_tool_name` / `skill_name` から判別する。
+* **ツール連続エラー**：ツールごとに失敗の連続を数える。間に別のツールの呼び出しが挟まっても連続は切れず、同じツールの成功で切れる。
+* **人間拒否・中断多発**：`user_reject` と `user_abort` の合計が 2 回以上。
+* **異常な長期化・高コスト**：そのセッション開始前 30 日間の同エージェントのセッションを基準にする。基準のセッションが 5 件未満なら判定しない（データが少ないうちの誤検知を避ける）。
+* **エラー率**（ターン番号帯）：ツール結果のうち失敗の割合。
+* **`/clear` 推奨の目安**：1〜5 ターン帯と比べて、1 ターンあたりコストが 2 倍以上、またはツールエラー率が 2 倍以上かつ 10pt 以上高い最初の帯（3 ターン以上あるもの）の直前のターン数。
+* **metrics の補助利用**：あるセッションの logs にトークンもコストも一つもないときだけ、`claude_code.cost.usage` / `claude_code.token.usage` の metrics で補う。
+* **plan → edit 比較**：期間内の Run を `(project, branch)` でまとめて 1 作業とする。最初の `edit` より前に `plan` がある作業と、すべて `edit` の作業を比べる。いろいろな作業が混ざる `main` / `master` / `develop` / `trunk` / `HEAD` とブランチなしは除く。
+* **Before / After の境界**：`annotations`（`project` が NULL なら全プロジェクト）と、同じプロジェクトで直前の Run と `rules_hash` が変わった Run の開始時刻。
+
 ---
 
 ## 6. `devmem stats`（埋め込みWebダッシュボード）仕様
@@ -261,8 +279,13 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 - Edit: 98 calls (error 6.1%)
 
 ## 5. Recent Annotations & Rule Changes
-- [2026-12-17] (rules) CLAUDE.mdにテスト先行ルールを追加 (hash: 9f3a1c, 4.2KB)
+- [2026-12-17] (rules) CLAUDE.mdにテスト先行ルールを追加 (hash: 9f3a1c, 4.2KB) — ±7d (12 -> 9 sessions): cost/session $0.52 -> $0.41, turns/session 9.1 -> 7.4, cache 74.5% -> 81.2%, struggle 25.0% -> 11.1%
+- [2026-12-19] (rules_hash) my-app: rules 9f3a1c -> 2b7e0d (4.2KB -> 3.1KB) — ±7d: not enough sessions (5 before / 0 after)
 ```
+
+* 1. Summary には上の 4 行に加えて、人間の介入回数（拒否・中断の内訳）、AI 実稼働時間、ユーザー待ち・離席時間の行を出す。
+* 5. の各行には、境界の前後 7 日間の比較（セッションあたりコスト・ターン数、キャッシュヒット率、沼り率）を付ける。AI に渡したときに、変更が効いたかをそのまま判断できるようにするため。
+* 日付はローカル時刻で表示する。`--days` が 7 以外のときは見出しを `devmem Report (N days)`、比較の名前を `prev Nd` にする。
 
 ---
 
