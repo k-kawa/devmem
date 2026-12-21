@@ -57,7 +57,8 @@
 
 ### 3.1 配置と接続設定
 
-* パス: `$HOME/.local/share/devmem/memory.db`（ディレクトリが存在しない場合は自動作成）
+* パス: `$HOME/.local/share/devmem/memory.db`（ディレクトリが存在しない場合は自動作成）。環境変数 `DEVMEM_DB` があればそのパスを使う（テストや調査用）。
+* スキーマの版は `PRAGMA user_version` で管理し、`db.rs` のマイグレーションを順に当てる。バイナリより新しい版の DB は開かずにエラーにする。
 * 必須PRAGMA（全接続時）:
 
   ```sql
@@ -100,7 +101,7 @@ CREATE TABLE IF NOT EXISTS raw_otel_events (
     signal TEXT NOT NULL              -- 'logs' | 'metrics'（tracesは保存しない）
         CHECK (signal IN ('logs', 'metrics')),
     event_name TEXT,                  -- 例: 'claude_code.api_request', 'claude_code.user_prompt', 'claude_code.tool_decision'
-    payload_json TEXT NOT NULL,       -- OTLP/HTTP JSON の生ペイロード
+    payload_json TEXT NOT NULL,       -- OTLP/HTTP JSON（1行＝1レコード。resource / scope の外枠は残す。4.1 参照）
     received_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -136,20 +137,29 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
    * 同一プロセス内の別タスク（`tokio::spawn`）で `axum` サーバーを `127.0.0.1:0`（空きポート自動割当）にバインドする。
    * 受付エンドポイント:
      * `POST /v1/logs` → `agent_session_id`・`event_name` を軽量抽出し、`raw_otel_events`（`signal='logs'`）へ保存して `200 OK`。
-     * `POST /v1/metrics` → 同上（`signal='metrics'`）へ保存して `200 OK`。
+       * 1リクエストに複数のログレコードが入るため、**ログレコード1件ごとに1行**に分ける。各行の `payload_json` は `resourceLogs[1] / scopeLogs[1] / logRecords[1]` の形で resource と scope を残し、それ自体が正しい OTLP JSON になるようにする。
+       * `event_name` は LogRecord の `eventName`、`event.name` 属性（`.` を含む場合）、本文の文字列、`event.name` 属性にエージェントの接頭辞（`claude_code.` / `codex.`）を付けたもの、の順で決める。
+       * `agent_session_id` はログレコード属性、次に resource 属性の `session.id`（Claude Code）/ `conversation.id`（Codex）から取る。
+     * `POST /v1/metrics` → 同上（`signal='metrics'`）へ保存して `200 OK`。**メトリクス1件×セッション1つごとに1行**に分ける（`/clear` 後はデータポイントが複数セッションにまたがるため）。`event_name` はメトリクス名。
      * `POST /v1/traces` → DB保存せず即座に `200 OK` を返す。
+     * `Content-Encoding: gzip` は展開して受ける。`application/x-protobuf` は `415`、壊れた JSON は `400` を返す（取りこぼしを黙って捨てない）。
 3. **起動バナーの表示**:
-   * 本家CLIへ制御を渡す直前に1行だけ状態を表示する：
+   * 本家CLIへ制御を渡す直前に1行だけ状態を表示する（devmem の表示はすべて**標準エラー出力**に出し、`devmem run claude -- -p ...` の標準出力を汚さない）：
 
      ```text
      [devmem] ● Recording (run: a1b2c3 | claude | feat/auth | rules: 9f3a1c · 4.2KB | otel: :54321)
      ```
 4. **本家CLIの透過起動（`Stdio::inherit()`）**:
    * 標準入力・標準出力・標準エラー出力をすべてターミナルへ継承した状態で子プロセスを起動し、`-- <agent_args>...` もそのまま渡す。
+   * 端末の Ctrl-C / Ctrl-\ はフォアグラウンドのプロセスグループ全体に届くため、devmem 自身は SIGINT / SIGQUIT を無視して本家に任せる。devmem だけに届いた SIGTERM / SIGHUP は子プロセスへ転送する。
+   * 起動に失敗した場合（コマンドが見つからない等）は、作った `runs` 行を削除してエラー終了する。
+   * devmem の終了コードは子プロセスの終了コードをそのまま返す（シグナルで終わった場合は `128 + シグナル番号`）。
 5. **終了処理とサマリー表示**:
    * 子プロセスの終了を検知した後、直前のOTLPフラッシュ到着を待つために短時間（300ms）待機してからレシーバーを停止する。
    * `git diff --shortstat <start_commit>`（未コミット差分含む）を実行して `lines_added` / `lines_deleted` と `end_commit` を取得し、`runs` を `status = 'completed'`, `ended_at = CURRENT_TIMESTAMP` に更新する。
-   * 変更行数が `0` かつ `--mode` 未指定の場合は、自動で `mode = 'plan'` として保存する。
+   * 変更行数が `0` かつ `--mode` 未指定の場合は、自動で `mode = 'plan'` として保存する。Git 管理外では変更の有無が分からないため、自動判定せず既定値（`edit`）のままにする。
+   * 子プロセスがシグナルで終了した場合は `status = 'aborted'`、それ以外は `completed` とする。
+   * 起動時にコミットがなかった場合は、空ツリー（`4b825dc6…`）を基準に `git diff --shortstat` を取る。未追跡ファイルは数えない。
    * 終了時に `raw_otel_events` から該当 `run_id` の簡易集計を行い、1行サマリーを表示する：
 
      ```text
@@ -160,9 +170,11 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 
 グローバル設定ファイルを一切書き換えない設計とし、並列起動時の競合を完全に防ぐ。
 
+ユーザーの環境に残っている信号別の宛先・プロトコル（`OTEL_EXPORTER_OTLP_{LOGS,METRICS,TRACES}_{ENDPOINT,PROTOCOL}`）と `OTEL_LOG_USER_PROMPTS` は、子プロセスの環境から取り除く（宛先が上書きされたり、プロンプト本文が届いたりしないようにする）。
+
 | エージェント | 起動コマンドと注入設定 | 備考 |
 | :--- | :--- | :--- |
-| **`claude`** | コマンド: `claude <args...>`<br>注入環境変数:<br>`CLAUDE_CODE_ENABLE_TELEMETRY=1`<br>`OTEL_EXPORTER_OTLP_PROTOCOL=http/json`<br>`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>`<br>`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`<br>`OTEL_METRIC_EXPORT_INTERVAL=5000`<br>`OTEL_LOG_TOOL_DETAILS=1` | `OTEL_LOG_USER_PROMPTS` はデフォルト（非出力）を維持し、本文を保存せずプライバシーとDB容量を守る。本家の `/clear` で OTel の `session.id` が自動切替される。 |
+| **`claude`** | コマンド: `claude <args...>`<br>注入環境変数:<br>`CLAUDE_CODE_ENABLE_TELEMETRY=1`<br>`OTEL_LOGS_EXPORTER=otlp`<br>`OTEL_METRICS_EXPORTER=otlp`<br>`OTEL_EXPORTER_OTLP_PROTOCOL=http/json`<br>`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>`<br>`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`<br>`OTEL_METRIC_EXPORT_INTERVAL=5000`<br>`OTEL_LOG_TOOL_DETAILS=1` | `OTEL_LOG_USER_PROMPTS` はデフォルト（非出力）を維持し、本文を保存せずプライバシーとDB容量を守る。本家の `/clear` で OTel の `session.id` が自動切替される。 |
 | **`codex`** | コマンド: `codex -c 'otel.exporter={otlp-http={endpoint="http://127.0.0.1:<port>/v1/logs",protocol="json"}}' <args...>`<br>注入環境変数:<br>`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>` | `~/.codex/config.toml` を書き換えずCLI引数 `-c` でその場限り上書きするため、複数ターミナルで同時起動してもポートが競合しない。 |
 
 ---

@@ -265,6 +265,12 @@ pub fn finish_run(conn: &Connection, id: &str, fin: &FinishRun<'_>) -> Result<()
     Ok(())
 }
 
+/// Removes a run (and, via ON DELETE CASCADE, its events).
+pub fn delete_run(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM runs WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 /// Edits the user-editable fields of a run. Returns false if the run does not exist.
 /// `title: Some(None)` clears the title.
 pub fn update_run(

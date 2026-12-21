@@ -2,7 +2,9 @@
 //! rules, workflow and tool choices from the data. See docs/spec.md.
 
 mod db;
+mod otel;
 mod report;
+mod runner;
 
 use std::process::ExitCode;
 
@@ -95,7 +97,23 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let conn = db::open_default()?;
             report::prune(&conn, older_than)?;
         }
-        Command::Run { .. } | Command::Stats { .. } | Command::Report { .. } => {
+        Command::Run {
+            agent,
+            mode,
+            title,
+            agent_args,
+        } => {
+            return runner::run(runner::RunOptions {
+                agent: match agent {
+                    RunAgent::Claude => db::Agent::Claude,
+                    RunAgent::Codex => db::Agent::Codex,
+                },
+                mode,
+                title,
+                agent_args,
+            });
+        }
+        Command::Stats { .. } | Command::Report { .. } => {
             bail!("not implemented yet")
         }
     }
