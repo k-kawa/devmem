@@ -124,6 +124,12 @@ CREATE INDEX IF NOT EXISTS idx_raw_otel_event_name ON raw_otel_events(event_name
 CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at);
 ```
 
+### 3.3 マイグレーション
+
+スキーマの版は `PRAGMA user_version` で管理し、`db.rs` の `MIGRATIONS` を順に当てる。3.2 の DDL が v1。並列で起動した `devmem run` が同じマイグレーションを 2 度当てないよう、`BEGIN IMMEDIATE` の中で版を読み直してから当てる。
+
+* **v2**：`ALTER TABLE runs ADD COLUMN workdir TEXT;`。起動したディレクトリの、リポジトリのルートからの相対パス（ルートは `""`、Git 管理外は NULL）。`rules_hash` はルートと起動したディレクトリのルールファイルから作るため、モノレポでは起動した場所によって値が変わる。ルール変更の境界（5.3）を同じ場所の Run どうしで比べるために使う。
+
 ---
 
 ## 4. `devmem run <agent>`（透過ランチャー ＋ 内蔵OTLPレシーバー）仕様
@@ -224,7 +230,7 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 * **`/clear` 推奨の目安**：1〜5 ターン帯と比べて、1 ターンあたりコストが 2 倍以上、またはツールエラー率が 2 倍以上かつ 10pt 以上高い最初の帯（3 ターン以上あるもの）の直前のターン数。
 * **metrics の補助利用**：あるセッションの logs にトークンもコストも一つもないときだけ、`claude_code.cost.usage` / `claude_code.token.usage` の metrics で補う。
 * **plan → edit 比較**：期間内の Run を `(project, branch)` でまとめて 1 作業とする。最初の `edit` より前に `plan` がある作業と、すべて `edit` の作業を比べる。いろいろな作業が混ざる `main` / `master` / `develop` / `trunk` / `HEAD` とブランチなしは除く。
-* **Before / After の境界**：`annotations`（`project` が NULL なら全プロジェクト）と、同じプロジェクトで直前の Run と `rules_hash` が変わった Run の開始時刻。ルールファイルが無い状態（`rules_hash` が NULL）も 1 つの状態として扱い、消したときと戻したときも境界にする。
+* **Before / After の境界**：`annotations`（`project` が NULL なら全プロジェクト）と、同じプロジェクトで直前の Run と `rules_hash` が変わった Run の開始時刻。ルールファイルが無い状態（`rules_hash` が NULL）も 1 つの状態として扱い、消したときと戻したときも境界にする。`rules_hash` は `(project, workdir)` ごとに比べる（起動した場所を変えただけでは境界にしない）。
 
 ---
 

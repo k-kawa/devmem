@@ -1387,19 +1387,26 @@ pub fn boundaries(ds: &Dataset) -> Vec<Boundary> {
     }
     // "No rule files" (rules_hash NULL) is a state too: removing the files
     // and bringing them back are both boundaries.
-    let mut last: HashMap<&str, &Run> = HashMap::new();
+    // rules_hash covers the rule files at the root and in the launch
+    // directory, so in a monorepo it differs by where devmem was started:
+    // compare only runs started from the same directory of the same project.
+    let mut last: HashMap<(&str, Option<&str>), &Run> = HashMap::new();
     for r in &ds.runs {
-        if let Some(prev) = last.get(r.project.as_str())
+        let key = (r.project.as_str(), r.workdir.as_deref());
+        if let Some(prev) = last.get(&key)
             && prev.rules_hash != r.rules_hash
             && ds.in_range(r.started_at)
         {
+            let place = match r.workdir.as_deref() {
+                Some(dir) if !dir.is_empty() => format!("{}/{dir}", r.project),
+                _ => r.project.clone(),
+            };
             out.push(Boundary {
                 kind: BoundaryKind::RulesChange,
                 at: r.started_at,
                 project: Some(r.project.clone()),
                 label: format!(
-                    "{}: rules {} -> {}",
-                    r.project,
+                    "{place}: rules {} -> {}",
                     short_hash(prev.rules_hash.as_deref()),
                     short_hash(r.rules_hash.as_deref())
                 ),
@@ -1411,7 +1418,7 @@ pub fn boundaries(ds: &Dataset) -> Vec<Boundary> {
                 prev_rules_bytes: Some(prev.rules_bytes),
             });
         }
-        last.insert(&r.project, r);
+        last.insert(key, r);
     }
     out.sort_by_key(|b| b.at);
     out
@@ -2462,6 +2469,34 @@ pub(crate) mod tests {
                 "devmem: rules none -> aaaaaa"
             ]
         );
+    }
+
+    #[test]
+    fn launch_directory_changes_are_not_rule_changes() {
+        let (_dir, conn) = temp_db();
+        let now = Utc::now();
+        // Alternating between the root and packages/web, which has its own
+        // AGENTS.md, then editing the rules in packages/web.
+        let runs = [
+            ("", "aaaaaa111111"),
+            ("packages/web", "bbbbbb222222"),
+            ("", "aaaaaa111111"),
+            ("packages/web", "bbbbbb222222"),
+            ("packages/web", "cccccc333333"),
+        ];
+        for (i, (dir, hash)) in runs.iter().enumerate() {
+            let id = format!("r{i}");
+            let run = NewRun {
+                rules_hash: Some(hash),
+                workdir: Some(dir),
+                ..sample_run(&id)
+            };
+            db::insert_run(&conn, &run).unwrap();
+            set_started(&conn, &id, now - Duration::days(5 - i as i64));
+        }
+        let ds = load_all(&conn);
+        let labels: Vec<_> = boundaries(&ds).into_iter().map(|b| b.label).collect();
+        assert_eq!(labels, ["devmem/packages/web: rules bbbbbb -> cccccc"]);
     }
 
     #[test]

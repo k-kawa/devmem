@@ -55,6 +55,8 @@ export interface Run {
   lines_deleted: number;
   started_at: string;
   ended_at: string | null;
+  /** Launch directory relative to the repository root ("" = root, null outside git). */
+  workdir: string | null;
 }
 
 export interface SessionKpi {

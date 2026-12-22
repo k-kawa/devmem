@@ -56,6 +56,8 @@ devmem は 1 レコード 1 行で `raw_otel_events` に保存する（spec 4.1�
 | `OTEL_METRIC_EXPORT_INTERVAL` | `5000` | 既定 60000 ms。ログは `OTEL_LOGS_EXPORT_INTERVAL`（既定 5000 ms） |
 | `OTEL_LOG_TOOL_DETAILS` | `1` | `tool_parameters`（MCP サーバー名・ツール名、スキル名、Bash コマンド）、`tool_input`、`error` などが付く。スキル名が `custom_skill` に伏せられなくなる |
 
+Claude Code は `OTEL_*` を自分の子プロセス（Bash ツール、フック、MCP サーバー）に渡さない（文書のとおりで、実機でも確かめた：Bash から見えたのは `CLAUDE_CODE_ENABLE_TELEMETRY` だけだった）。そのため、Claude が実行したコマンドや入れ子の `claude -p` のテレメトリーが devmem に届くことはない。
+
 devmem は次を子プロセスの環境から**取り除く**：信号ごとの宛先・プロトコル（`OTEL_EXPORTER_OTLP_{LOGS,METRICS,TRACES}_{ENDPOINT,PROTOCOL}`）と、プロンプト本文を送らせる `OTEL_LOG_USER_PROMPTS`。
 
 注意：

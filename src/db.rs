@@ -72,6 +72,12 @@ CREATE INDEX IF NOT EXISTS idx_raw_otel_run ON raw_otel_events(run_id, agent_ses
 CREATE INDEX IF NOT EXISTS idx_raw_otel_event_name ON raw_otel_events(event_name, received_at);
 CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at);
 "#,
+    // v2: launch directory relative to the repository root ("" = root; NULL
+    // outside git). rules_hash depends on it, so rule changes are compared
+    // per (project, workdir) (docs/spec.md 3.3).
+    r#"
+ALTER TABLE runs ADD COLUMN workdir TEXT;
+"#,
 ];
 
 /// Defines a string-backed enum that mirrors a CHECK constraint.
@@ -246,12 +252,13 @@ pub struct NewRun<'a> {
     pub mode: Mode,
     pub rules_hash: Option<&'a str>,
     pub rules_bytes: i64,
+    pub workdir: Option<&'a str>,
 }
 
 pub fn insert_run(conn: &Connection, run: &NewRun<'_>) -> Result<()> {
     conn.execute(
-        "INSERT INTO runs (id, agent, project, branch, start_commit, title, mode, status, rules_hash, rules_bytes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, ?9)",
+        "INSERT INTO runs (id, agent, project, branch, start_commit, title, mode, status, rules_hash, rules_bytes, workdir)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, ?9, ?10)",
         params![
             run.id,
             run.agent.as_str(),
@@ -262,6 +269,7 @@ pub fn insert_run(conn: &Connection, run: &NewRun<'_>) -> Result<()> {
             run.mode.as_str(),
             run.rules_hash,
             run.rules_bytes,
+            run.workdir,
         ],
     )?;
     Ok(())
@@ -339,11 +347,12 @@ pub struct Run {
     pub lines_deleted: i64,
     pub started_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
+    pub workdir: Option<String>,
 }
 
 const RUN_COLUMNS: &str =
     "id, agent, project, branch, start_commit, end_commit, title, mode, status,
-     rules_hash, rules_bytes, lines_added, lines_deleted, started_at, ended_at";
+     rules_hash, rules_bytes, lines_added, lines_deleted, started_at, ended_at, workdir";
 
 fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
     fn text_enum<T: FromStr>(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<T> {
@@ -378,6 +387,7 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
         lines_deleted: row.get(12)?,
         started_at: ts(row, 13)?.unwrap_or(DateTime::UNIX_EPOCH),
         ended_at: ts(row, 14)?,
+        workdir: row.get(15)?,
     })
 }
 
@@ -598,6 +608,7 @@ pub(crate) mod tests {
             mode: Mode::Edit,
             rules_hash: Some("9f3a1c000000"),
             rules_bytes: 4200,
+            workdir: Some(""),
         }
     }
 
@@ -659,6 +670,25 @@ pub(crate) mod tests {
         let conn = Connection::open(path).unwrap();
         configure(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn v1_database_upgrades_to_add_workdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.db");
+        {
+            let mut conn = open_raw(&path);
+            migrate_with(&mut conn, &MIGRATIONS[..1]).unwrap();
+            conn.execute(
+                "INSERT INTO runs (id, agent, project) VALUES ('old', 'claude', 'p')",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        let run = get_run(&conn, "old").unwrap().unwrap();
+        assert_eq!(run.workdir, None);
+        assert_eq!(user_version(&conn).unwrap(), MIGRATIONS.len());
     }
 
     #[test]

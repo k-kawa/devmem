@@ -147,6 +147,19 @@ fn dir_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// `cwd` relative to the repository root with `/` separators ("" = root).
+pub fn workdir(root: &Path, cwd: &Path) -> Option<String> {
+    let root = root.canonicalize().ok()?;
+    let cwd = cwd.canonicalize().ok()?;
+    let rel = cwd.strip_prefix(&root).ok()?;
+    Some(
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
 pub fn git_context(cwd: &Path) -> GitContext {
     match git(cwd, &["rev-parse", "--show-toplevel"]) {
         Some(root) => {
@@ -291,6 +304,11 @@ async fn run_async(opts: RunOptions) -> Result<ExitCode> {
             mode: opts.mode.unwrap_or(Mode::Edit),
             rules_hash: rules.hash.as_deref(),
             rules_bytes: rules.bytes,
+            workdir: git
+                .root
+                .as_deref()
+                .and_then(|root| workdir(root, &cwd))
+                .as_deref(),
         },
     )?;
 
@@ -591,6 +609,17 @@ mod tests {
         run(&["checkout", "--", "a.txt"]);
         assert_eq!(worktree_snapshot(&repo, Some(&head)), Some(head.clone()));
         assert_eq!(worktree_snapshot(&repo, None), None);
+    }
+
+    #[test]
+    fn workdir_is_relative_to_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let web = root.join("packages/web");
+        std::fs::create_dir_all(&web).unwrap();
+        assert_eq!(workdir(root, root).as_deref(), Some(""));
+        assert_eq!(workdir(root, &web).as_deref(), Some("packages/web"));
+        assert_eq!(workdir(&web, root), None);
     }
 
     #[test]
