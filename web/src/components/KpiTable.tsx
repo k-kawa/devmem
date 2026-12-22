@@ -1,7 +1,6 @@
 import type { Kpis } from "../api/types";
+import { useI18n } from "../i18n";
 import { int, num, pct, usd } from "../lib/format";
-
-export const KPI_HEAD = ["セッション", "コスト", "コスト/セッション", "ターン/セッション", "キャッシュ", "沼り率", "ツールエラー", "介入"];
 
 export const kpiCells = (k: Kpis): string[] => [
   int(k.sessions),
@@ -16,13 +15,14 @@ export const kpiCells = (k: Kpis): string[] => [
 
 /** Rows of KPIs side by side (groups, Before/After). */
 export function KpiTable({ first, rows }: { first: string; rows: { key: string; label: string; kpis: Kpis }[] }) {
+  const { t } = useI18n();
   return (
     <div className="scroll">
       <table>
         <thead>
           <tr>
             <th>{first}</th>
-            {KPI_HEAD.map((h) => (
+            {t.kpiHead.map((h) => (
               <th key={h} className="num">
                 {h}
               </th>

@@ -10,24 +10,25 @@ import type {
   TimeseriesResponse,
 } from "../api/types";
 import { LineChart, type LineSeries, type Marker } from "../components/charts/LineChart";
-import { KPI_HEAD, KpiTable, kpiCells } from "../components/KpiTable";
+import { KpiTable, kpiCells } from "../components/KpiTable";
 import { Card, Empty, Select, StatTile, Tag } from "../components/ui";
 import { useApi } from "../hooks/useApi";
 import { useStoredState } from "../hooks/useStoredState";
+import { useI18n, type Messages } from "../i18n";
 import { buildQuery, type Filters } from "../lib/filters";
 import { bucketOf, dateTime, duration, int, num, pct, usd } from "../lib/format";
 
-type MetricKey = "avg_cost_per_session" | "cost_usd" | "avg_turns" | "cache_hit_rate" | "struggle_rate" | "tool_error_rate" | "interventions" | "sessions";
+type MetricKey = keyof Messages["metrics"];
 
-const METRICS: Record<MetricKey, { label: string; format: (v: number) => string; unit?: "ratio" }> = {
-  avg_cost_per_session: { label: "セッションあたりコスト", format: usd },
-  cost_usd: { label: "コスト合計", format: usd },
-  avg_turns: { label: "セッションあたりターン数", format: num },
-  cache_hit_rate: { label: "キャッシュヒット率", format: pct, unit: "ratio" },
-  struggle_rate: { label: "沼り率", format: pct, unit: "ratio" },
-  tool_error_rate: { label: "ツールエラー率", format: pct, unit: "ratio" },
-  interventions: { label: "人間の介入回数", format: int },
-  sessions: { label: "セッション数", format: int },
+const METRICS: Record<MetricKey, { format: (v: number) => string; unit?: "ratio" }> = {
+  avg_cost_per_session: { format: usd },
+  cost_usd: { format: usd },
+  avg_turns: { format: num },
+  cache_hit_rate: { format: pct, unit: "ratio" },
+  struggle_rate: { format: pct, unit: "ratio" },
+  tool_error_rate: { format: pct, unit: "ratio" },
+  interventions: { format: int },
+  sessions: { format: int },
 };
 
 const metricValue = (k: Kpis, m: MetricKey): number | null =>
@@ -43,6 +44,7 @@ interface OverviewPrefs {
 }
 
 export function Overview({ filters }: { filters: Filters }) {
+  const { t } = useI18n();
   const [prefs, setPrefs] = useStoredState<OverviewPrefs>("devmem.overview", {
     metric: "avg_cost_per_session",
     seriesBy: "agent",
@@ -62,44 +64,45 @@ export function Overview({ filters }: { filters: Filters }) {
   };
 
   const k = summary.data?.totals;
-  const metric = METRICS[prefs.metric];
+  const metric = METRICS[prefs.metric] ?? METRICS.avg_cost_per_session;
+  const metricLabel = t.metrics[prefs.metric] ?? t.metrics.avg_cost_per_session;
 
   return (
     <>
       {k && (
         <div className={`tiles${summary.loading ? " loading" : ""}`}>
           <StatTile
-            label="Run / セッション"
+            label={t.tileRuns}
             value={`${k.runs} / ${k.sessions}`}
             note={Object.entries(k.runs_by_agent).map(([a, n]) => `${a} ${n}`).join(" · ")}
           />
           <StatTile
-            label="コスト合計"
+            label={t.tileCost}
             value={k.cost_sessions ? usd(k.cost_usd) : "—"}
-            note={`セッションあたり ${usd(k.avg_cost_per_session)}`}
+            note={t.tileCostNote(usd(k.avg_cost_per_session))}
           />
-          <StatTile label="キャッシュヒット率" value={pct(k.cache_hit_rate)} />
-          <StatTile label="沼り率" value={pct(k.struggle_rate)} note={`${k.struggles} / ${k.sessions} セッション`} />
-          <StatTile label="人間の介入" value={int(k.interventions)} note={`拒否 ${k.rejects} · 中断 ${k.aborts}`} />
-          <StatTile label="AI 実稼働" value={duration(k.ai_time_ms)} note={`待ち・離席 ${duration(k.wait_time_ms)}`} />
+          <StatTile label={t.tileCache} value={pct(k.cache_hit_rate)} />
+          <StatTile label={t.tileStruggle} value={pct(k.struggle_rate)} note={t.tileStruggleNote(k.struggles, k.sessions)} />
+          <StatTile label={t.tileInterventions} value={int(k.interventions)} note={t.tileInterventionsNote(k.rejects, k.aborts)} />
+          <StatTile label={t.tileAiTime} value={duration(k.ai_time_ms)} note={t.tileAiTimeNote(duration(k.wait_time_ms))} />
         </div>
       )}
 
       <Card
-        title="推移"
-        sub="縦線は変更の記録（devmem note）とルールファイルの変更。コストを報告しないエージェント（Codex）は空白になります。"
+        title={t.trend}
+        sub={t.trendSub}
         actions={
           <>
             <Select
-              label="指標"
+              label={t.metric}
               value={prefs.metric}
-              options={Object.entries(METRICS).map(([v, m]) => [v as MetricKey, m.label] as const)}
+              options={(Object.keys(METRICS) as MetricKey[]).map((v) => [v, t.metrics[v]] as const)}
               onChange={(metric) => set({ metric })}
             />
             <Select
-              label="分け方"
+              label={t.splitBy}
               value={prefs.seriesBy}
-              options={[["none", "まとめる"], ["agent", "エージェント別"], ["mode", "モード別"]] as const}
+              options={[["none", t.splitNone], ["agent", t.splitAgent], ["mode", t.splitMode]] as const}
               onChange={(seriesBy) => set({ seriesBy })}
             />
           </>
@@ -108,7 +111,7 @@ export function Overview({ filters }: { filters: Filters }) {
         <div className={series.loading ? "loading" : undefined}>
           {series.data && (
             <LineChart
-              series={toSeries(series.data, prefs.metric, metric.label)}
+              series={toSeries(series.data, prefs.metric, metricLabel)}
               markers={toMarkers(series.data, filters.granularity)}
               format={metric.format}
               yMax={metric.unit === "ratio" ? 1 : undefined}
@@ -118,21 +121,21 @@ export function Overview({ filters }: { filters: Filters }) {
       </Card>
 
       <Card
-        title="変更の前後比較"
-        sub="変更の記録とルールファイルの変更を境に、前後のセッションを比べます"
+        title={t.beforeAfter}
+        sub={t.beforeAfterSub}
         actions={
           <Select
-            label="比べる幅"
+            label={t.window}
             value={prefs.window}
-            options={[["days:7", "前後 7 日"], ["days:14", "前後 14 日"], ["sessions:10", "前後 10 セッション"]] as const}
+            options={[["days:7", t.window7], ["days:14", t.window14], ["sessions:10", t.window10s]] as const}
             onChange={(window) => set({ window })}
           />
         }
       >
-        {beforeAfter.data?.length ? <BeforeAfterTable rows={beforeAfter.data} /> : <Empty>この期間に変更の記録はありません</Empty>}
+        {beforeAfter.data?.length ? <BeforeAfterTable rows={beforeAfter.data} /> : <Empty>{t.noChanges}</Empty>}
       </Card>
 
-      <Card title="変更の記録">
+      <Card title={t.changes}>
         {annotations.data?.length ? (
           <table>
             <tbody>
@@ -143,27 +146,34 @@ export function Overview({ filters }: { filters: Filters }) {
                     <Tag>{a.category}</Tag>
                   </td>
                   <td>{a.note}</td>
-                  <td className="muted">{a.project ?? "全体"}</td>
+                  <td className="muted">{a.project ?? t.global}</td>
                   <td className="num">
-                    <button onClick={() => api.deleteAnnotation(a.id).then(reloadMarks)}>削除</button>
+                    <button onClick={() => api.deleteAnnotation(a.id).then(reloadMarks)}>{t.delete}</button>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         ) : (
-          <Empty>記録はまだありません</Empty>
+          <Empty>{t.noNotes}</Empty>
         )}
         <AnnotationForm projects={summary.data?.projects ?? []} defaultProject={filters.project} onSaved={reloadMarks} />
       </Card>
 
       <Card
-        title="グループ比較"
+        title={t.groups}
         actions={
           <Select
-            label="グループ"
+            label={t.group}
             value={prefs.groupBy}
-            options={[["agent", "エージェント"], ["mode", "モード"], ["project", "プロジェクト"], ["rules_hash", "ルール (rules_hash)"]] as const}
+            options={
+              [
+                ["agent", t.groupAgent],
+                ["mode", t.groupMode],
+                ["project", t.groupProject],
+                ["rules_hash", t.groupRules],
+              ] as const
+            }
             onChange={(groupBy) => set({ groupBy })}
           />
         }
@@ -171,7 +181,7 @@ export function Overview({ filters }: { filters: Filters }) {
         {summary.data?.groups.length ? (
           <KpiTable first={prefs.groupBy} rows={summary.data.groups.map((g) => ({ key: g.key, label: g.key, kpis: g.kpis }))} />
         ) : (
-          <Empty>データなし</Empty>
+          <Empty>{t.noData}</Empty>
         )}
       </Card>
     </>
@@ -195,15 +205,16 @@ function toMarkers(ts: TimeseriesResponse, granularity: Filters["granularity"]):
 }
 
 function BeforeAfterTable({ rows }: { rows: BeforeAfter[] }) {
+  const { t } = useI18n();
   return (
     <div className="scroll">
       <table>
         <thead>
           <tr>
-            <th>日時</th>
-            <th>変更</th>
+            <th>{t.when}</th>
+            <th>{t.change}</th>
             <th />
-            {KPI_HEAD.slice(1).map((h) => (
+            {t.kpiHead.slice(1).map((h) => (
               <th key={h} className="num">
                 {h}
               </th>
@@ -212,11 +223,11 @@ function BeforeAfterTable({ rows }: { rows: BeforeAfter[] }) {
         </thead>
         <tbody>
           {rows.flatMap((b, i) =>
-            (["前", "後"] as const).map((side) => {
-              const k = side === "前" ? b.before : b.after;
+            (["before", "after"] as const).map((side) => {
+              const k = side === "before" ? b.before : b.after;
               return (
-                <tr key={`${i}-${side}`} className={side === "後" ? "pair-end" : undefined}>
-                  {side === "前" ? (
+                <tr key={`${i}-${side}`}>
+                  {side === "before" ? (
                     <>
                       <td rowSpan={2}>{dateTime(b.at)}</td>
                       <td rowSpan={2}>
@@ -225,7 +236,7 @@ function BeforeAfterTable({ rows }: { rows: BeforeAfter[] }) {
                     </>
                   ) : null}
                   <td className="muted">
-                    {side} ({k.sessions})
+                    {side === "before" ? t.before : t.after} ({k.sessions})
                   </td>
                   {kpiCells(k)
                     .slice(1)
@@ -249,6 +260,7 @@ function AnnotationForm({ projects, defaultProject, onSaved }: {
   defaultProject: string;
   onSaved: () => void;
 }) {
+  const { t } = useI18n();
   const [note, setNote] = useState("");
   const [category, setCategory] = useState<Category>("workflow");
   const [project, setProject] = useState(defaultProject);
@@ -272,22 +284,22 @@ function AnnotationForm({ projects, defaultProject, onSaved }: {
         value={note}
         onChange={(e) => setNote(e.target.value)}
         required
-        placeholder="例: CLAUDE.md にテスト先行ルールを追加"
-        aria-label="変更の内容"
+        placeholder={t.notePlaceholder}
+        aria-label={t.noteLabel}
       />
-      <select value={category} onChange={(e) => setCategory(e.target.value as Category)} aria-label="種類">
+      <select value={category} onChange={(e) => setCategory(e.target.value as Category)} aria-label={t.category}>
         {CATEGORIES.map((c) => (
           <option key={c}>{c}</option>
         ))}
       </select>
-      <select value={project} onChange={(e) => setProject(e.target.value)} aria-label="対象">
-        <option value="">全プロジェクト</option>
+      <select value={project} onChange={(e) => setProject(e.target.value)} aria-label={t.scope}>
+        <option value="">{t.global}</option>
         {projects.map((p) => (
           <option key={p}>{p}</option>
         ))}
       </select>
       <button className="primary" type="submit">
-        記録する
+        {t.record}
       </button>
       {error && <span className="error-text">{error}</span>}
     </form>

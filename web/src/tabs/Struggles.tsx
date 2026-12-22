@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { Mode, Run, RunListItem, Session } from "../api/types";
 import { Card, Empty, Tag } from "../components/ui";
 import { useApi } from "../hooks/useApi";
+import { useI18n } from "../i18n";
 import { buildQuery, type Filters } from "../lib/filters";
 import { dateTime, usd } from "../lib/format";
 import { Timeline } from "./Timeline";
@@ -15,6 +16,7 @@ interface Selection {
 }
 
 export function Struggles({ filters }: { filters: Filters }) {
+  const { t } = useI18n();
   const struggles = useApi<Session[]>("/api/struggles?" + buildQuery(filters));
   const runs = useApi<RunListItem[]>("/api/runs?" + buildQuery(filters));
   const [selected, setSelected] = useState<Selection | null>(null);
@@ -24,20 +26,20 @@ export function Struggles({ filters }: { filters: Filters }) {
   return (
     <>
       <Card
-        title="沼ったセッション"
-        sub="同じツールの 3 回以上の連続エラー、拒否・中断 2 回以上、直近 30 日平均の 2 倍以上のターン数・コスト"
+        title={t.struggles}
+        sub={t.strugglesSub}
       >
         {struggles.data?.length ? (
           <div className="scroll">
             <table>
               <thead>
                 <tr>
-                  <th>日時</th>
-                  <th>エージェント</th>
-                  <th>プロジェクト</th>
-                  <th>理由</th>
-                  <th className="num">ターン</th>
-                  <th className="num">コスト</th>
+                  <th>{t.when}</th>
+                  <th>{t.agent}</th>
+                  <th>{t.project}</th>
+                  <th>{t.reasons}</th>
+                  <th className="num">{t.turns}</th>
+                  <th className="num">{t.cost}</th>
                 </tr>
               </thead>
               <tbody>
@@ -67,33 +69,33 @@ export function Struggles({ filters }: { filters: Filters }) {
             </table>
           </div>
         ) : (
-          <Empty>この期間に沼ったセッションはありません</Empty>
+          <Empty>{t.noStruggles}</Empty>
         )}
       </Card>
 
-      <Card title="ターン別タイムライン">
+      <Card title={t.timeline}>
         {selected ? (
           <Timeline runId={selected.runId} sessionKey={selected.sessionKey} />
         ) : (
-          <Empty>セッションか Run を選ぶと、ターンごとの所要時間・トークン・ツール・エラー・拒否が出ます</Empty>
+          <Empty>{t.timelineEmpty}</Empty>
         )}
       </Card>
 
-      <Card title="Run 一覧" sub="モードとメモはここで直せます">
+      <Card title={t.runs} sub={t.runsSub}>
         {runs.data?.length ? (
           <div className="scroll">
             <table>
               <thead>
                 <tr>
-                  <th>開始</th>
-                  <th>エージェント</th>
-                  <th>プロジェクト</th>
-                  <th>モード</th>
-                  <th>メモ</th>
-                  <th className="num">セッション</th>
-                  <th className="num">ターン</th>
-                  <th className="num">コスト</th>
-                  <th className="num">変更行</th>
+                  <th>{t.started}</th>
+                  <th>{t.agent}</th>
+                  <th>{t.project}</th>
+                  <th>{t.mode}</th>
+                  <th>{t.note}</th>
+                  <th className="num">{t.sessions}</th>
+                  <th className="num">{t.turns}</th>
+                  <th className="num">{t.cost}</th>
+                  <th className="num">{t.linesChanged}</th>
                 </tr>
               </thead>
               <tbody>
@@ -126,7 +128,7 @@ export function Struggles({ filters }: { filters: Filters }) {
             </table>
           </div>
         ) : (
-          <Empty>Run はまだありません。devmem run claude で記録を始めます</Empty>
+          <Empty>{t.noRuns}</Empty>
         )}
       </Card>
     </>
@@ -164,10 +166,11 @@ const ProjectBranch = ({ project, branch }: { project: string; branch: string | 
 );
 
 function RunModeSelect({ run }: { run: Run }) {
+  const { t } = useI18n();
   const [mode, setMode] = useState(run.mode);
   return (
     <select
-      aria-label="モード"
+      aria-label={t.mode}
       value={mode}
       onChange={(e) => {
         const next = e.target.value as Mode;
@@ -183,11 +186,12 @@ function RunModeSelect({ run }: { run: Run }) {
 }
 
 function RunTitleInput({ run }: { run: Run }) {
+  const { t } = useI18n();
   const [title, setTitle] = useState(run.title ?? "");
   return (
     <input
       className="title-input"
-      aria-label="メモ"
+      aria-label={t.note}
       placeholder="—"
       value={title}
       onChange={(e) => setTitle(e.target.value)}

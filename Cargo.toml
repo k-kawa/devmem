@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Measure how efficiently you use coding agents (Claude Code / Codex)"
 license = "MIT"
+repository = "https://github.com/k-kawa/devmem"
+readme = "README.md"
+# rusqlite 0.44 and uuid 1.29 need 1.89 (checked with `cargo +1.89 check`).
+rust-version = "1.89"
 publish = false
 
 [dependencies]

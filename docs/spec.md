@@ -247,6 +247,8 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 * 環境変数 `DEVMEM_SKIP_WEB_BUILD=1` ならフロントのビルドを飛ばし、代わりの案内ページを埋め込む（Rust だけを素早く回すとき、Node.js がない環境）。
 * グラフは外部ライブラリを使わず、SVG の React コンポーネントとして書く。グラフには必ずホバーの読み取り（キーボードでも）と「表で見る」の表を付ける。色は系列（エージェント・モード）ごとに固定し、順位で塗り替えない。2 つの尺度は 2 つのグラフに分け、二軸にしない。
 * 開発中は `devmem stats` を起動したまま `cd web && npm run dev` で `/api` をプロキシして使える。テストは `npm test`（vitest）。
+* 画面の文言は英語と日本語を持ち、`web/src/i18n.tsx` にまとめる（英語が正で、日本語は型で同じキーを強制する）。既定は英語、ブラウザの言語が日本語なら日本語。ヘッダーで切り替えられ、選んだ言語は localStorage に覚える。
+* `devmem report` と CLI の表示は英語（AI に渡したり、公開したりする前提のため）。
 
 ### 6.1 API エンドポイント
 
@@ -286,14 +288,14 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 - Cache Hit Rate: 81.2% (prev week: 74.5%, +6.7pt)
 - Struggle Rate: 16.1% (5/31 sessions)
 
-## 2. Top Struggled Sessions (要振り返り)
+## 2. Top Struggled Sessions (to review)
 1. [2026-12-20] claude | my-app (feat/oauth) | 28 turns · $2.15 · Reasons: tool_error_loop(Bash x4), user_reject(3)
 2. [2026-12-18] codex  | my-app (fix/db)     | 19 turns · $1.40 · Reasons: high_cost(3.1x avg)
 
 ## 3. Context Health (Turn Band vs Avg Cost / Error Rate)
 - Turn 1-5:   $0.03/turn | Error 4.1%
 - Turn 6-10:  $0.06/turn | Error 9.5%
-- Turn 11+:   $0.14/turn | Error 24.0%  <-- 10ターン前後での /clear 推奨
+- Turn 11+:   $0.14/turn | Error 24.0%  <-- consider /clear around turn 10
 
 ## 4. High-Error Tools
 - Bash: 142 calls (error 18.3%)

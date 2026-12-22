@@ -3,6 +3,7 @@ import { niceMax } from "../../lib/chart";
 import { useWidth } from "../../hooks/useWidth";
 import { Empty, TableView } from "../ui";
 import { Tooltip, type TooltipState } from "./Tooltip";
+import { useI18n } from "../../i18n";
 
 export interface Bar {
   label: string;
@@ -20,6 +21,7 @@ export function BarChart({ bars, format, name, height = 180 }: {
   name: string;
   height?: number;
 }) {
+  const { t } = useI18n();
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const hasData = bars.some((b) => b.value != null);
@@ -48,7 +50,7 @@ export function BarChart({ bars, format, name, height = 180 }: {
     <div>
       <div className="chart" ref={ref}>
         {!hasData ? (
-          <Empty>データなし</Empty>
+          <Empty>{t.noData}</Empty>
         ) : (
           <svg viewBox={`0 0 ${W} ${height}`} height={height} role="img" aria-label={name}>
             {[0, 1, 2, 3, 4].map((i) => {

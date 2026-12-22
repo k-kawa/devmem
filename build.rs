@@ -22,10 +22,10 @@ const WATCHED: &[&str] = &[
 ];
 
 const PLACEHOLDER: &str = r#"<!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><title>devmem</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>devmem</title></head>
 <body style="font-family: system-ui, sans-serif; padding: 24px">
-<p>このバイナリはダッシュボードなしでビルドされています（DEVMEM_SKIP_WEB_BUILD）。
-JSON API（/api/...）は使えます。</p>
+<p>This devmem binary was built without the dashboard (DEVMEM_SKIP_WEB_BUILD).
+The JSON API under /api/ is still available.</p>
 </body></html>
 "#;
 

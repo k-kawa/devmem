@@ -1,6 +1,7 @@
 import type { ModelRow, ToolsResponse } from "../api/types";
 import { Card, Empty, InlineBar, Tag } from "../components/ui";
 import { useApi } from "../hooks/useApi";
+import { useI18n } from "../i18n";
 import { buildQuery, type Filters } from "../lib/filters";
 import { duration, int, num, pct, usd } from "../lib/format";
 
@@ -10,6 +11,7 @@ const cacheRate = (m: ModelRow) => {
 };
 
 export function ToolsModels({ filters }: { filters: Filters }) {
+  const { t: m } = useI18n();
   const models = useApi<ModelRow[]>("/api/models?" + buildQuery(filters));
   const tools = useApi<ToolsResponse>("/api/tools?" + buildQuery(filters));
   const maxCost = Math.max(0, ...(models.data ?? []).map((m) => m.cost_usd));
@@ -17,16 +19,16 @@ export function ToolsModels({ filters }: { filters: Filters }) {
 
   return (
     <>
-      <Card title="モデル別">
+      <Card title={m.byModel}>
         {models.data?.length ? (
           <div className="scroll">
             <table>
               <thead>
                 <tr>
-                  <th>モデル</th>
-                  <th>エージェント</th>
-                  <th className="bar-cell">コスト</th>
-                  {["コスト", "リクエスト", "入力", "出力", "キャッシュ読込", "キャッシュ作成", "キャッシュ率"].map((h) => (
+                  <th>{m.model}</th>
+                  <th>{m.agent}</th>
+                  <th className="bar-cell">{m.cost}</th>
+                  {m.modelHead.map((h) => (
                     <th key={h} className="num">
                       {h}
                     </th>
@@ -60,20 +62,20 @@ export function ToolsModels({ filters }: { filters: Filters }) {
             </table>
           </div>
         ) : (
-          <Empty>データなし</Empty>
+          <Empty>{m.noData}</Empty>
         )}
       </Card>
 
-      <Card title="ツール・MCP・スキル別" sub="呼び出しの多い順">
+      <Card title={m.byTool} sub={m.byToolSub}>
         {tools.data?.tools.length ? (
           <div className="scroll">
             <table>
               <thead>
                 <tr>
-                  <th>名前</th>
-                  <th>種類</th>
-                  <th className="bar-cell">呼び出し</th>
-                  {["回数", "失敗", "エラー率", "平均所要", "セッション"].map((h) => (
+                  <th>{m.name}</th>
+                  <th>{m.kind}</th>
+                  <th className="bar-cell">{m.calls}</th>
+                  {m.toolHead.map((h) => (
                     <th key={h} className="num">
                       {h}
                     </th>
@@ -102,22 +104,22 @@ export function ToolsModels({ filters }: { filters: Filters }) {
             </table>
           </div>
         ) : (
-          <Empty>データなし</Empty>
+          <Empty>{m.noData}</Empty>
         )}
       </Card>
 
       <Card
-        title="設定済みの MCP サーバーとスキル"
-        sub="~/.claude.json、~/.claude/skills、~/.codex/config.toml、~/.codex/skills から。使われていない順"
+        title={m.configured}
+        sub={m.configuredSub}
       >
         {tools.data?.extensions.length ? (
           <table>
             <thead>
               <tr>
-                <th>名前</th>
-                <th>種類</th>
-                <th>エージェント</th>
-                <th className="num">この期間の呼び出し</th>
+                <th>{m.name}</th>
+                <th>{m.kind}</th>
+                <th>{m.agent}</th>
+                <th className="num">{m.callsInPeriod}</th>
               </tr>
             </thead>
             <tbody>
@@ -126,13 +128,13 @@ export function ToolsModels({ filters }: { filters: Filters }) {
                   <td>{x.name}</td>
                   <td>{x.kind}</td>
                   <td>{x.agent}</td>
-                  <td className="num">{x.calls ? int(x.calls) : <Tag tone="warning">未使用</Tag>}</td>
+                  <td className="num">{x.calls ? int(x.calls) : <Tag tone="warning">{m.unused}</Tag>}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         ) : (
-          <Empty>見つかりませんでした</Empty>
+          <Empty>{m.notFound}</Empty>
         )}
       </Card>
     </>
