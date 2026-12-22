@@ -183,8 +183,7 @@ The database is `~/.local/share/devmem/memory.db` (SQLite in WAL mode, so parall
 
 Lines changed are recorded for reference and to tell `plan` runs from `edit` runs. They are not used as an efficiency metric.
 
-The full rules are in [`docs/spec.md`](docs/spec.md). The OpenTelemetry events devmem reads from each agent are documented in [`docs/otel-events.md`](docs/otel-events.md). Both are in Japanese for now.
-
+The full rules are in [`docs/spec.md`](docs/spec.md). The OpenTelemetry events devmem reads from each agent are documented in [`docs/otel-events.md`](docs/otel-events.md).
 ## Data and privacy
 
 - Everything stays on your machine. The receiver and the dashboard bind to `127.0.0.1` only, and the dashboard rejects requests for any other host name.
