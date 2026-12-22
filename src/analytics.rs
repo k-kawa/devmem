@@ -576,7 +576,24 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
             Signal::Metrics => points.extend(parse_metrics(row)),
         }
     }
-    if events.is_empty() && points.is_empty() {
+    // Startup-only sessions (settings, plugin and MCP connection events with
+    // no prompt, model call or tool use, e.g. a launch that failed) are not
+    // work and would count as a 1-turn session.
+    let has_work = events.iter().any(|e| {
+        matches!(
+            e.kind,
+            Kind::UserPrompt
+                | Kind::ApiRequest { .. }
+                | Kind::ApiError { .. }
+                | Kind::TokenUsage { .. }
+                | Kind::ToolResult { .. }
+                | Kind::ToolDecision { .. }
+        )
+    });
+    let has_usage_metrics = points
+        .iter()
+        .any(|p| p.name.ends_with("cost.usage") || p.name.ends_with("token.usage"));
+    if !has_work && !has_usage_metrics {
         return None;
     }
     events.sort_by_key(|e| (e.time, e.seq));
@@ -1843,6 +1860,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn startup_only_sessions_are_ignored() {
+        let (_dir, mut conn) = temp_db();
+        db::insert_run(&conn, &sample_run("r1")).unwrap();
+        // What `claude -p` without a prompt sends before exiting.
+        store_logs(
+            &mut conn,
+            "r1",
+            Agent::Claude,
+            vec![
+                claude_record("managed_settings_resolved", "s", 1, &[]),
+                claude_record("mcp_server_connection", "s", 2, &[("status", "connected")]),
+            ],
+        );
+        let d = run_detail(&conn, "r1").unwrap().unwrap();
+        assert!(d.sessions.is_empty());
+        assert!(run_summary_line(&conn, "r1").unwrap().contains(" 0 turns "));
+    }
+
+    #[test]
     fn sessions_split_on_clear() {
         let (_dir, mut conn) = temp_db();
         db::insert_run(&conn, &sample_run("r1")).unwrap();
@@ -2358,12 +2394,15 @@ pub(crate) mod tests {
             &mut conn,
             "r1",
             Agent::Claude,
-            vec![claude_record(
-                "skill_activated",
-                "s",
-                (Utc::now().timestamp() - 60) * SEC,
-                &[("skill.name", "pdf")],
-            )],
+            vec![
+                prompt("s", (Utc::now().timestamp() - 61) * SEC),
+                claude_record(
+                    "skill_activated",
+                    "s",
+                    (Utc::now().timestamp() - 60) * SEC,
+                    &[("skill.name", "pdf")],
+                ),
+            ],
         );
         let ds = load_all(&conn);
         let ext = extensions(&ds, home.path());

@@ -6,7 +6,7 @@ devmem が受け取る OTLP の中身（ログのイベント名、属性、metr
 
 | 対象 | 出典 | 実機での確認 |
 | :--- | :--- | :--- |
-| Claude Code | 公式ドキュメント [Monitoring usage](https://code.claude.com/docs/en/monitoring-usage) の全文 | まだ。devmem のテストは文書の形に合わせている |
+| Claude Code 2.1.311 | 公式ドキュメント [Monitoring usage](https://code.claude.com/docs/en/monitoring-usage) の全文 | `devmem run claude -- -p "..." --allowedTools "Bash(ls)"` で `ls` を 1 回実行させ、受け取ったログ 28 件と metrics 6 件を確認した（2.6） |
 | Codex CLI 0.179.0 | ソース（タグ `rust-v0.179.0`、コミット `def35dcf`）の `codex-rs/otel` ほか。公式ドキュメント [config-advanced](https://developers.openai.com/codex/config-advanced)（Observability and telemetry）、[config-reference](https://developers.openai.com/codex/config-reference) | `devmem run codex -- exec -s read-only ...` で `ls` を 1 回実行させ、受け取った 24 件のログを確認した |
 
 両方とも版を重ねるごとにイベントや属性が増えている。devmem は知らないイベントを `Other` として捨てるので、増えても壊れない。名前が変わったときはこの文書とテストを直す。
@@ -36,7 +36,7 @@ devmem は 1 レコード 1 行で `raw_otel_events` に保存する（spec 4.1�
 
 | 項目 | 読む場所（上から順に試す） | 理由 |
 | :--- | :--- | :--- |
-| イベント名 | ① `.` を含む識別子の `event.name` 属性（Codex）② 識別子の形をした `eventName` ③ 識別子の形をした本文 ④ `event.name` 属性にエージェントの接頭辞を付けたもの（Claude Code） | Codex は `eventName` に tracing のコールサイト名（`event otel/src/events/session_telemetry.rs:763`）を入れるため、そのままでは使えない |
+| イベント名 | ① `.` を含む識別子の `event.name` 属性（Codex）② 識別子の形をした `eventName` ③ 識別子の形をした本文（Claude Code）④ `event.name` 属性にエージェントの接頭辞を付けたもの | Codex は `eventName` に tracing のコールサイト名（`event otel/src/events/session_telemetry.rs:763`）を入れるため、そのままでは使えない。Claude Code は `eventName` を付けず、本文に `claude_code.user_prompt` を入れる |
 | 時刻 | `timeUnixNano`（0 は未設定扱い）→ `observedTimeUnixNano` → `event.timestamp` 属性（RFC 3339）→ 受信時刻 | Codex は `timeUnixNano` を `"0"` で送る |
 | セッション ID | レコードの属性、次に resource 属性の `session.id`（Claude Code）→ `conversation.id`（Codex） | |
 
@@ -62,13 +62,13 @@ devmem は次を子プロセスの環境から**取り除く**：信号ごとの
 
 - 文書によると、リポジトリの `.claude/settings.json` / `.claude/settings.local.json` に書かれたエクスポーターの変数は無視される。ただし `OTEL_LOGS_EXPORTER=none` のような「信号を止める」設定は効く。起動時の環境で同じ変数が設定されていれば効かないので、devmem が両方を渡すことでこれを防いでいる。
 - managed settings（組織の管理設定）が `OTEL_EXPORTER_OTLP_ENDPOINT` などを固定している環境では、devmem の宛先が使われない可能性がある。
-- `~/.claude/settings.json` の `env` と起動時の環境のどちらが優先されるかは、文書に書かれていない（未確認）。
+- `~/.claude/settings.json` の `env` と起動時の環境のどちらが優先されるかは、文書に書かれていない。手元の設定には OTEL の変数が無かったので、実機でも確かめられていない。
 
 ### 2.2 全イベントに付く属性
 
 `event.name`（`user_prompt` のように**接頭辞なし**）、`event.timestamp`（ISO 8601）、`event.sequence`（プロセスごとの 0 始まりの連番）、`session.id`（`/clear` で変わる）、`organization.id`、`user.account_uuid`、`user.account_id`、`user.id`、`user.email`、`terminal.type`。
 
-イベント名は文書では見出しの `claude_code.<名前>` として書かれ、属性 `event.name` は接頭辞なし。本文（body）に何が入るかは文書にない。devmem は ④ の規則で `claude_code.` を付けて補う。
+イベント名は、属性 `event.name` には接頭辞なし（`user_prompt`）で、本文（body）には接頭辞付き（`claude_code.user_prompt`）で入る（実機で確認。文書には本文のことは書かれていない）。devmem は ③ の規則で本文から読む。
 
 `app.version`（`OTEL_METRICS_INCLUDE_VERSION=true`）、`app.entrypoint`、`vcs.*`（`OTEL_METRICS_INCLUDE_REPOSITORY=true`）などは設定したときだけ付く。イベントには ID 系の `prompt.id`（1 つのプロンプトから出たイベントをまとめる UUID）、`request_id`、`tool_use_id` も付く。
 
@@ -127,7 +127,44 @@ devmem の「使い方」列が空のものは、保存はするが集計には�
 
 metrics には `session.id` が付く（`OTEL_METRICS_INCLUDE_SESSION_ID` の既定は true）。`prompt.id` は付かない。devmem は、ログにトークンもコストもないセッションに限って `cost.usage` と `token.usage` で補う。
 
-### 2.5 トレース
+### 2.5 実機で確認したレコードの形（2.1.311、`-p` モード）
+
+- `eventName` は無い。本文は `{"stringValue": "claude_code.<名前>"}`。重大度は無い。scope は `com.anthropic.claude_code.events`（version は Claude Code の版）。
+- `timeUnixNano` と `observedTimeUnixNano` に正しい時刻が入る。
+- **値の型がイベントによって違う**。`api_request` のトークン数と `duration_ms` は `intValue`（JSON の数値）、`cost_usd` は `doubleValue`。いっぽう `tool_result` の `duration_ms`、`success`、`user_prompt` の `prompt_length` は文字列。`event.sequence` は数値。
+- `prompt` と `prompt_text` は `"<REDACTED>"`、`assistant_response` の `response` も `"<REDACTED>"`。
+- `-p` では `api_request` の `query_source` は `sdk`。
+- `OTEL_LOG_TOOL_DETAILS=1`（devmem が渡す）なので、`tool_decision` と `tool_result` に `tool_parameters`（Bash のコマンドなど）、`tool_result` に `tool_input` が付く。
+- 1 回の起動で、作業と関係ないイベントも出る：`managed_settings_resolved`、`plugin_loaded`（有効なプラグインごと）、`hook_registered`、`hook_execution_start` / `complete`、`mcp_server_connection`（MCP サーバーごと。claude.ai のコネクターも含む）。
+- metrics はすべて `sum`、`aggregationTemporality=1`（Delta）、`isMonotonic=true`、値は `asDouble`。データポイントの属性に `session.id`、`user.email`、`user.account_id` などが付く。
+- resource は `service.name=claude-code`、`service.version`、`os.type`、`os.version`、`host.arch` だけ（`host.name` は無い）。
+
+受け取った `claude_code.tool_result` の例（個人情報は伏せ、`attributes` は平らにした）：
+
+```json
+{
+  "body": {"stringValue": "claude_code.tool_result"},
+  "timeUnixNano": "1797899752574000000",
+  "attributes": {
+    "event.name": "tool_result",
+    "event.timestamp": "2026-12-22T00:35:52.574Z",
+    "event.sequence": 18,
+    "session.id": "00000000-0000-4000-8000-000000000001",
+    "prompt.id": "00000000-0000-4000-8000-000000000002",
+    "user.id": "<伏せた>", "user.email": "<伏せた>", "user.account_uuid": "<伏せた>",
+    "user.account_id": "<伏せた>", "organization.id": "<伏せた>", "terminal.type": "tmux",
+    "tool_name": "Bash", "tool_use_id": "toolu_01EXAMPLE000000000000000",
+    "success": "true", "duration_ms": "1723",
+    "tool_parameters": "<Bash のコマンドなど>", "tool_input": "<コマンド>",
+    "tool_input_size_bytes": "64", "tool_result_size_bytes": "11",
+    "request_id": "req_011EXAMPLE00000000000000"
+  }
+}
+```
+
+devmem での集計結果（キャッシュヒット率 67.6%、コスト $0.142821、AI 実稼働 5.6 秒）は、生の 2 件の `api_request` と 1 件の `tool_result` から手で計算した値と一致した。
+
+### 2.6 トレース
 
 ベータ機能。`CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1` と `OTEL_TRACES_EXPORTER` が要る。devmem は有効にしておらず、受け取っても保存しない。
 
@@ -256,8 +293,8 @@ devmem は、受け取れたときに限り、そのセッションの最後の�
 
 ## 5. わかっていないこと・決めていないこと
 
-- **Claude Code の実機確認**：本文（body）に何が入るか、`~/.claude/settings.json` の `env` と devmem の環境変数のどちらが優先されるか。`devmem run claude` を 1 回動かせば確かめられる。
-- **Codex のプライバシー**：`codex.tool_result` は `arguments`（シェルのコマンドやパッチの全文）と `output`（先頭 2048 バイト）を常に送ってくる。全レコードに `user.email` と `user.account_id` も付く。これを止める設定は Codex に無い。devmem は ELT の方針で生のまま保存しているので、受信時に落とすかどうかは決めていない。
+- **Claude Code の設定の優先順位**：`~/.claude/settings.json` の `env` に OTEL の変数がある場合に、devmem の環境変数が勝つかどうか。
+- **個人情報とコマンドの保存**：両エージェントとも、全レコードに `user.email` とアカウント ID が付く。コマンドについては、Codex の `codex.tool_result` が `arguments`（シェルのコマンドやパッチの全文）と `output`（先頭 2048 バイト）を常に送ってくる（止める設定は Codex に無い）。Claude Code も、devmem が `OTEL_LOG_TOOL_DETAILS=1` を渡しているので `tool_parameters` と `tool_input`（コマンドやファイルのパス）を送ってくる。devmem は ELT の方針で生のまま保存しているので、受信時に落とすかどうかは決めていない。
 - **Codex の AI 実稼働時間**：モデル応答の所要時間がログに無いので、Claude Code と同じ基準では比べられない。WebSocket のイベントや `ttft_ms` から近似するかどうかは決めていない。
 - **Codex のツールの二重計上**（3.4）。
 - **`codex.turn_cost` を受け取るか**：受け取るにはレシーバーを長く開けておく必要がある。また metrics（3.5）を devmem に向けるかどうかも決めていない。
