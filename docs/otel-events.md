@@ -141,7 +141,7 @@ metrics には `session.id` が付く（`OTEL_METRICS_INCLUDE_SESSION_ID` の既
 - metrics はすべて `sum`、`aggregationTemporality=1`（Delta）、`isMonotonic=true`、値は `asDouble`。データポイントの属性に `session.id`、`user.email`、`user.account_id` などが付く。
 - resource は `service.name=claude-code`、`service.version`、`os.type`、`os.version`、`host.arch` だけ（`host.name` は無い）。
 
-受け取った `claude_code.tool_result` の例（個人情報は伏せ、`attributes` は平らにした）：
+受け取った `claude_code.tool_result` の例（個人情報は伏せ、ID は作り物に置き換え、`attributes` は平らにした）：
 
 ```json
 {
@@ -196,7 +196,7 @@ codex -c 'otel.exporter={otlp-http={endpoint="http://127.0.0.1:<port>/v1/logs",p
 - 本文（body）は空。重大度は `INFO`（一部 `WARN`）。scope 名は `codex_otel.log_only`。
 - `Option` が `None` の属性は付かない。`%` で書かれた値（`duration_ms`、`success`、`input_token_count` など）は文字列で、そのほかの整数は `intValue`、真偽値は `boolValue` で来る。
 
-実際に受け取った `codex.tool_decision` の例（個人情報は伏せた）：
+実際に受け取った `codex.tool_decision` の例（個人情報は伏せ、ID は作り物に置き換えた）：
 
 ```json
 {
