@@ -43,14 +43,18 @@ fn main() {
         return;
     }
 
-    let web = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("web");
+    let web =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("web");
     if needs_install(&web) {
         npm(&web, &["ci", "--no-audit", "--no-fund"], &out);
     }
     npm(&web, &["run", "build"], &out);
 
     if !out.join("index.html").is_file() {
-        panic!("web build did not produce {}", out.join("index.html").display());
+        panic!(
+            "web build did not produce {}",
+            out.join("index.html").display()
+        );
     }
 }
 
@@ -81,6 +85,10 @@ fn npm(web: &Path, args: &[&str], out: &Path) {
             )
         });
     if !status.success() {
-        panic!("`{program} {}` failed in {} ({status})", args.join(" "), web.display());
+        panic!(
+            "`{program} {}` failed in {} ({status})",
+            args.join(" "),
+            web.display()
+        );
     }
 }
