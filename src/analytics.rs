@@ -2207,6 +2207,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn codex_responses_count_as_model_requests() {
+        let (_dir, mut conn) = temp_db();
+        let run = NewRun {
+            agent: Agent::Codex,
+            ..sample_run("c1")
+        };
+        db::insert_run(&conn, &run).unwrap();
+        let kv = |k: &str, v: &str| json!({ "key": k, "value": { "stringValue": v } });
+        let response = |t: &str| {
+            json!({ "timeUnixNano": t, "attributes": [
+                kv("event.name", "codex.sse_event"),
+                kv("conversation.id", "conv"),
+                kv("model", "gpt-5.5-codex"),
+                kv("event.kind", "response.completed"),
+                kv("input_token_count", "100"),
+                kv("output_token_count", "10"),
+            ] })
+        };
+        // No codex.api_request for the model calls, only their responses.
+        store_logs(
+            &mut conn,
+            "c1",
+            Agent::Codex,
+            vec![response("5"), response("6")],
+        );
+        let d = run_detail(&conn, "c1").unwrap().unwrap();
+        assert_eq!(d.sessions[0].models["gpt-5.5-codex"].requests, 2);
+    }
+
+    #[test]
     fn codex_without_turn_cost_has_unknown_cost() {
         let (_dir, mut conn) = temp_db();
         let run = NewRun {

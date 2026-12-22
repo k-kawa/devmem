@@ -51,7 +51,7 @@ The dashboard is available in English and Japanese. It follows your browser's la
 devmem is built from source. You need:
 
 - **Rust 1.89 or newer** ([rustup](https://rustup.rs))
-- **Node.js 20 or newer with npm.** Needed only at build time: the dashboard is built with Vite and embedded into the binary.
+- **Node.js 20.19+ or 22.12+ with npm.** Needed only at build time: the dashboard is built with Vite and embedded into the binary.
 - **git**
 - **Claude Code** and/or **Codex CLI**, already working on their own
 

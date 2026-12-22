@@ -130,7 +130,7 @@ codex -c 'otel.exporter={otlp-http={endpoint="http://127.0.0.1:<port>/v1/logs",p
 
 - `otel.exporter` (logs) defaults to `none`. The `otlp-http` endpoint is the full per-signal URL. `protocol` (`binary` or `json`) is required.
 - `otel.trace_exporter` defaults to `none`.
-- `otel.metrics_exporter` defaults to `statsig` (sent to OpenAI); devmem leaves it alone, so Codex metrics don't reach devmem (3.5).
+- `otel.metrics_exporter` defaults to `statsig` (sent to OpenAI); devmem leaves it alone, so Codex metrics don't reach devmem (3.4).
 - An organization's `requirements.toml` can force `otel.*` over devmem's `-c`.
 
 ### 3.2 Record shape

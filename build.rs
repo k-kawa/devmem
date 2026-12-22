@@ -79,7 +79,7 @@ fn npm(web: &Path, args: &[&str], out: &Path) {
         .status()
         .unwrap_or_else(|e| {
             panic!(
-                "failed to run `{program} {}` ({e}). Install Node.js 20+ and npm, \
+                "failed to run `{program} {}` ({e}). Install Node.js 20.19+ or 22.12+ and npm, \
                  or set {SKIP_ENV}=1 to build without the dashboard.",
                 args.join(" ")
             )

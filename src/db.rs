@@ -22,7 +22,7 @@ pub const SQLITE_TS_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 /// Schema migrations, applied in order. `PRAGMA user_version` records how many
 /// have run. Never edit a released entry; append a new one instead.
 const MIGRATIONS: &[&str] = &[
-    // v1: initial schema (docs/spec.md 3.2)
+    // v1: initial schema (docs/spec.md 3.1)
     r#"
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
@@ -74,7 +74,7 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 "#,
     // v2: launch directory relative to the repository root ("" = root; NULL
     // outside git). rules_hash depends on it, so rule changes are compared
-    // per (project, workdir) (docs/spec.md 3.3).
+    // per (project, workdir) (docs/spec.md 3.2).
     r#"
 ALTER TABLE runs ADD COLUMN workdir TEXT;
 "#,
