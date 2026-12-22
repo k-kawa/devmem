@@ -48,28 +48,23 @@ The dashboard is available in English and Japanese. It follows your browser's la
 
 ## Install
 
-devmem is built from source. You need:
+On macOS (Apple silicon or Intel) or Linux (x86_64 or arm64):
 
-- **Rust 1.89 or newer** ([rustup](https://rustup.rs))
-- **Node.js 20.19+ or 22.12+ with npm.** Needed only at build time: the dashboard is built with Vite and embedded into the binary.
-- **git**
-- **Claude Code** and/or **Codex CLI**, already working on their own
+```sh
+curl -fsSL https://raw.githubusercontent.com/k-kawa/devmem/main/install.sh | sh
+```
 
-Then install it into `~/.local/bin`:
+This downloads the latest release binary, checks its SHA-256, and puts it in `~/.local/bin`. Set `DEVMEM_INSTALL_DIR` to install elsewhere, or `DEVMEM_VERSION=v0.1.0` to pin a version. Binaries are also on the [releases page](https://github.com/k-kawa/devmem/releases).
+
+Make sure `~/.local/bin` is on your `PATH`, then check with `devmem --version`. You also need **git**, and **Claude Code** and/or **Codex CLI** already working on their own.
+
+### From source
+
+You need **Rust 1.89 or newer** ([rustup](https://rustup.rs)) and **Node.js 20.19+ or 22.12+ with npm** (build time only: the dashboard is built with Vite and embedded into the binary).
 
 ```sh
 cargo install --git https://github.com/k-kawa/devmem --root ~/.local
 ```
-
-Or from a clone:
-
-```sh
-git clone https://github.com/k-kawa/devmem
-cd devmem
-cargo install --path . --root ~/.local
-```
-
-Make sure `~/.local/bin` is on your `PATH`, then check with `devmem --version`.
 
 ## Quick start
 
@@ -216,6 +211,8 @@ cd web
 npm run typecheck && npm test           # dashboard (React + TypeScript)
 npm run dev                             # Vite dev server; proxies /api to a running `devmem stats`
 ```
+
+To release, bump `version` in `Cargo.toml`, merge, then push a tag `v<version>`. The release workflow builds the macOS and Linux binaries and publishes them with checksums.
 
 To regenerate the screenshots in `docs/images/`, see the comments in [`scripts/demo/`](scripts/demo/). They seed a demo database and drive a headless Chrome.
 
