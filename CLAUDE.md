@@ -10,6 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - Rust：`cargo fmt`、`cargo clippy --all-targets`、`cargo test`（`build.rs` がフロントもビルドする。Rust だけなら `DEVMEM_SKIP_WEB_BUILD=1`）
 - フロント（`web/`）：`npm run typecheck`、`npm test`、`npm run dev`（`devmem stats` の `/api` をプロキシ）
+- Claude Code / Codex が送るイベント名と属性は `docs/otel-events.md`。エージェントの版が上がって形が変わったら、この文書と `analytics.rs` のテストを直す
 - DB の場所は `DEVMEM_DB` で差し替えられる（手で試すときは本物の `~/.local/share/devmem/memory.db` を汚さない）
 
 ## devmem とは

@@ -207,13 +207,15 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 
 ### 5.3 判定の細則（実装で決めたこと）
 
+エージェントごとのイベント名と属性の一覧、実機で確かめた形は [`docs/otel-events.md`](otel-events.md) にまとめてある。
+
 * **セッション**：`(run_id, agent_session_id)` ごとに 1 セッション。`agent_session_id` がない行は、その Run のセッションが 1 つだけならそこに含める。
 * **ターン**：`user_prompt` が新しいターンを始める。最初の `user_prompt` より前のイベント（`codex.conversation_starts` など）は 1 ターン目に含める。プロンプトのないセッションは 1 ターンとして数える。
 * **エージェント別の正規化**：
   * Claude Code：`api_request` の `input_tokens` / `output_tokens` / `cache_read_tokens` / `cache_creation_tokens` / `cost_usd` / `duration_ms`。
-  * Codex：トークンは `codex.sse_event`（`event.kind = response.completed`）の `input_token_count` / `cached_token_count` / `output_token_count` から取る（`codex.*token_usage` 形式のイベントも同じ扱い）。OpenAI 方式では入力にキャッシュ分が含まれるため、`input = input_token_count - cached_token_count`、`cache_read = cached_token_count` に直してキャッシュヒット率の式を揃える。Codex は `cost_usd` を出さないため、コストは `$0` ではなく**不明**として扱う（`SessionKpi.cost_reported = false`）。コストの平均（セッションあたり、ターン番号帯ごと、作業ごと）は、コストを報告したセッションだけで割る（`Kpis.cost_sessions`）。表示は `$—`。
-  * 人間の介入：`tool_decision` の `source` が `user` で始まるもの（Claude: `user_temporary` / `user_permanent` / `user_reject` / `user_abort`、Codex: `user`）。拒否は Claude の `user_reject` と Codex の人間による `denied`、中断は `user_abort` と `abort`。
-  * MCP / スキル：ツール名 `mcp__<server>__<tool>`、または `tool_parameters`（`OTEL_LOG_TOOL_DETAILS=1`）の `mcp_server_name` / `mcp_tool_name` / `skill_name` から判別する。
+  * Codex：イベント名は `event.name` 属性から取る（`eventName` には tracing のコールサイト名が入るため使わない）。時刻は `event.timestamp` 属性（`timeUnixNano` が 0 のため）。トークンは `codex.sse_event`（`event.kind = response.completed`）の `input_token_count` / `cached_token_count` / `cache_write_token_count` / `output_token_count` から取る。OpenAI 方式では入力にキャッシュ分が含まれるため、`input = input_token_count - cached_token_count - cache_write_token_count`、`cache_read = cached_token_count`、`cache_creation = cache_write_token_count` に直してキャッシュヒット率の式を揃える。`tool_token_count` は合計トークンなので使わない。`codex.api_request` のうち `endpoint` が `responses` を含まないもの（`/models` など）はモデル呼び出しではないので数えない。Codex は `codex.turn_cost`（`usage.estimated_usd`）でしかコストを出さず、それもターンの終了から最大 150 秒ほど遅れて届くため、devmem ではほとんど受け取れない。受け取れたときはセッションの最後のターンに足し（ターンの時刻は伸ばさない）、1 件も無いセッションのコストは `$0` ではなく**不明**として扱う（`SessionKpi.cost_reported = false`）。コストの平均（セッションあたり、ターン番号帯ごと、作業ごと）は、コストを報告したセッションだけで割る（`Kpis.cost_sessions`）。表示は `$—`。
+  * 人間の介入：`tool_decision` の `source` を小文字にして `user` で始まるもの（Claude: `user_temporary` / `user_permanent` / `user_reject` / `user_abort`、Codex: `User`）。Codex の `Config` / `AutomatedReviewer` は自動。拒否は Claude の `user_reject` と Codex の人間による `denied*`、中断は `user_abort` と `abort`。
+  * MCP / スキル：ツール名 `mcp__<server>__<tool>`、`tool_parameters`（`OTEL_LOG_TOOL_DETAILS=1`）の `mcp_server_name` / `mcp_tool_name` / `skill_name`、Codex の `tool_result.mcp_server` から判別する。スキルの利用は `claude_code.skill_activated` / `codex.skill_invocation` の `skill.name` でも数え、「未使用のスキル」はツール呼び出しと利用イベントの多いほうで判定する。
 * **ツール連続エラー**：ツールごとに失敗の連続を数える。間に別のツールの呼び出しが挟まっても連続は切れず、同じツールの成功で切れる。
 * **人間拒否・中断多発**：`user_reject` と `user_abort` の合計が 2 回以上。
 * **異常な長期化・高コスト**：そのセッション開始前 30 日間の同エージェントのセッションを基準にする。基準のセッションが 5 件未満なら判定しない（データが少ないうちの誤検知を避ける）。

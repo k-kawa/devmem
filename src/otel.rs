@@ -117,29 +117,38 @@ pub fn event_prefix(agent: Agent) -> &'static str {
     }
 }
 
+/// A dotted identifier such as `codex.tool_result` (no spaces, paths or colons).
+fn is_event_identifier(s: &str) -> bool {
+    s.contains('.')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 /// Resolves a log record's event name, e.g. `claude_code.api_request`.
 ///
-/// Sources, in order: the OTLP `eventName` field, an `event.name` attribute
-/// that is already qualified, a qualified string body, and finally the
-/// `event.name` attribute prefixed with the agent's namespace.
+/// Sources, in order: an `event.name` attribute that is already qualified
+/// (Codex), the OTLP `eventName` field when it is an identifier (Codex fills
+/// it with a tracing call site such as `event otel/src/...rs:763`, which is
+/// skipped), a qualified string body, and finally the `event.name` attribute
+/// prefixed with the agent's namespace (Claude Code: `user_prompt`).
+/// See docs/otel-events.md.
 pub fn log_event_name(record: &Value, agent: Agent) -> Option<String> {
-    let qualified = |s: &str| s.contains('.');
-    if let Some(name) = record.get("eventName").and_then(Value::as_str)
-        && !name.is_empty()
-    {
-        return Some(name.to_owned());
-    }
     let attr_name = attr_str(record.get("attributes"), "event.name").filter(|s| !s.is_empty());
     if let Some(name) = &attr_name
-        && qualified(name)
+        && is_event_identifier(name)
     {
         return Some(name.clone());
+    }
+    if let Some(name) = record.get("eventName").and_then(Value::as_str)
+        && is_event_identifier(name)
+    {
+        return Some(name.to_owned());
     }
     let body = record
         .get("body")
         .and_then(|b| b.get("stringValue"))
         .and_then(Value::as_str)
-        .filter(|b| qualified(b) && !b.contains(' '));
+        .filter(|b| is_event_identifier(b));
     if let Some(body) = body
         && attr_name.as_deref().is_none_or(|a| body.ends_with(a))
     {
@@ -508,9 +517,20 @@ pub(crate) mod tests {
             log_event_name(&r, Agent::Codex).as_deref(),
             Some("codex.user_prompt")
         );
-        // OTLP eventName field wins.
+        // OTLP eventName is used when it is an identifier...
         let r = json!({ "eventName": "x.y", "attributes": [kv("event.name", "z")] });
         assert_eq!(log_event_name(&r, Agent::Claude).as_deref(), Some("x.y"));
+        // ...but not when it is a tracing call site (Codex 0.179); the attribute wins.
+        let r = json!({
+            "eventName": "event otel/src/events/session_telemetry.rs:763",
+            "attributes": [kv("event.name", "codex.conversation_starts")],
+        });
+        assert_eq!(
+            log_event_name(&r, Agent::Codex).as_deref(),
+            Some("codex.conversation_starts")
+        );
+        let r = json!({ "eventName": "event otel/src/metrics/client.rs:344" });
+        assert_eq!(log_event_name(&r, Agent::Codex), None);
         // Free-text body is not an event name.
         let r = json!({ "body": { "stringValue": "request failed. retrying" } });
         assert_eq!(log_event_name(&r, Agent::Claude), None);

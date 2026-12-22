@@ -126,6 +126,14 @@ enum Kind {
         rejected: bool,
         aborted: bool,
     },
+    /// A priced turn cost reported after the fact (Codex `turn_cost`).
+    TurnCost {
+        cost_usd: f64,
+    },
+    /// A skill was used (Claude `skill_activated`, Codex `skill_invocation`).
+    SkillUse {
+        name: String,
+    },
     Other,
 }
 
@@ -152,8 +160,10 @@ fn count(attrs: Option<&Value>, keys: &[&str]) -> Option<u64> {
 }
 
 /// Token counts under either naming scheme. In OpenAI-style counts
-/// (`input_token_count` / `cached_token_count`) input includes the cached
-/// part, so it is subtracted to match the Claude-style breakdown.
+/// (`input_token_count` / `cached_token_count` / `cache_write_token_count`)
+/// input includes the cached part, so it is subtracted to match the
+/// Claude-style breakdown. Codex's `tool_token_count` is the total, not tool
+/// tokens, and is ignored. See docs/otel-events.md.
 fn tokens_from(attrs: Option<&Value>) -> Tokens {
     let input = count(attrs, &["input_tokens", "input_token_count"]).unwrap_or(0);
     let output = count(attrs, &["output_tokens", "output_token_count"]).unwrap_or(0);
@@ -161,7 +171,11 @@ fn tokens_from(attrs: Option<&Value>) -> Tokens {
     let openai_cache = count(attrs, &["cached_token_count", "cached_input_tokens"]);
     let cache_creation = count(
         attrs,
-        &["cache_creation_tokens", "cache_creation_input_tokens"],
+        &[
+            "cache_creation_tokens",
+            "cache_creation_input_tokens",
+            "cache_write_token_count",
+        ],
     )
     .unwrap_or(0);
     match (claude_cache, openai_cache) {
@@ -171,8 +185,9 @@ fn tokens_from(attrs: Option<&Value>) -> Tokens {
             cache_read,
             cache_creation,
         },
+        // Assumption: OpenAI-style input also includes cache writes.
         (None, Some(cached)) => Tokens {
-            input: input.saturating_sub(cached),
+            input: input.saturating_sub(cached).saturating_sub(cache_creation),
             output,
             cache_read: cached,
             cache_creation,
@@ -199,7 +214,9 @@ fn tool_ref(attrs: Option<&Value>) -> ToolRef {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
-    let mut mcp_server = param("mcp_server_name");
+    // Claude Code: tool_parameters.mcp_server_name; Codex: the `mcp_server` attribute.
+    let mut mcp_server = param("mcp_server_name")
+        .or_else(|| attr_str(attrs, "mcp_server").filter(|s| !s.is_empty()));
     let mut display = name.clone();
     if let Some(rest) = name.strip_prefix("mcp__") {
         let (server, _) = rest.split_once("__").unwrap_or((rest, ""));
@@ -222,6 +239,11 @@ fn kind_of(short: &str, attrs: Option<&Value>) -> Kind {
     let model = || attr_str(attrs, "model");
     match short {
         "user_prompt" => Kind::UserPrompt,
+        // Codex also logs non-model HTTP calls (e.g. `endpoint: /models`) as
+        // api_request; only model requests count.
+        "api_request" if attr_str(attrs, "endpoint").is_some_and(|e| !e.contains("responses")) => {
+            Kind::Other
+        }
         "api_request" => Kind::ApiRequest {
             model: model(),
             tokens: tokens_from(attrs),
@@ -254,15 +276,23 @@ fn kind_of(short: &str, attrs: Option<&Value>) -> Kind {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             // Claude: source config|hook|user_temporary|user_permanent|user_reject|user_abort.
-            // Codex: source config|user, decision approved|approved_for_session|denied|abort.
+            // Codex: source Config|User|AutomatedReviewer, decision approved*|denied*|timed_out|abort.
             let human = source.starts_with("user");
             Kind::ToolDecision {
                 human,
                 rejected: source == "user_reject"
-                    || (human && matches!(decision.as_str(), "reject" | "denied" | "deny")),
+                    || (human && (decision == "reject" || decision.starts_with("denied"))),
                 aborted: source == "user_abort" || (human && decision == "abort"),
             }
         }
+        "turn_cost" => match attr_f64(attrs, "usage.estimated_usd") {
+            Some(cost_usd) => Kind::TurnCost { cost_usd },
+            None => Kind::Other,
+        },
+        "skill_activated" | "skill_invocation" => match attr_str(attrs, "skill.name") {
+            Some(name) if !name.is_empty() => Kind::SkillUse { name },
+            _ => Kind::Other,
+        },
         _ => Kind::Other,
     }
 }
@@ -526,6 +556,9 @@ pub struct Session {
     pub turns: Vec<Turn>,
     #[serde(skip)]
     pub models: BTreeMap<String, ModelStat>,
+    /// Skill activations by skill name (not tool calls).
+    #[serde(skip)]
+    pub skill_uses: BTreeMap<String, u32>,
 }
 
 impl Session {
@@ -552,7 +585,17 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
     let mut models: BTreeMap<String, ModelStat> = BTreeMap::new();
     let mut last_time: Option<i64> = None;
     let mut cost_reported = false;
+    let mut skill_uses: BTreeMap<String, u32> = BTreeMap::new();
     for ev in &events {
+        // Codex prices a turn up to minutes later; it must not stretch the
+        // turn's timing, so it is added to the latest turn as-is.
+        if let Kind::TurnCost { cost_usd } = ev.kind {
+            cost_reported = true;
+            if let Some(turn) = turns.last_mut() {
+                turn.cost_usd += cost_usd;
+            }
+            continue;
+        }
         let is_prompt = matches!(ev.kind, Kind::UserPrompt);
         // A prompt opens a new turn, except that events seen before the first
         // prompt (session start etc.) are folded into the first turn.
@@ -572,7 +615,8 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
         turn.ended_at = turn.ended_at.max(nanos_to_time(ev.time));
         last_time = Some(ev.time);
         match &ev.kind {
-            Kind::UserPrompt | Kind::Other => {}
+            Kind::UserPrompt | Kind::Other | Kind::TurnCost { .. } => {}
+            Kind::SkillUse { name } => *skill_uses.entry(name.clone()).or_default() += 1,
             Kind::ApiRequest {
                 model,
                 tokens,
@@ -671,9 +715,9 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
         .retain(|_, m| m.requests > 0 || m.errors > 0 || m.tokens.total() > 0 || m.cost_usd > 0.0);
 
     let first = events.first().map(|e| e.time);
-    let last = events.last().map(|e| e.time);
     let started_at = first.map(nanos_to_time).unwrap_or(run.started_at);
-    let ended_at = last.map(nanos_to_time).unwrap_or(started_at);
+    // From the turns, so a late turn_cost does not stretch the session.
+    let ended_at = turns.iter().map(|t| t.ended_at).max().unwrap_or(started_at);
     Some(Session {
         key: format!("{}/{}", run.id, session_id.as_deref().unwrap_or("-")),
         run_id: run.id.clone(),
@@ -689,6 +733,7 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
         reasons: Vec::new(),
         turns,
         models,
+        skill_uses,
     })
 }
 
@@ -1541,6 +1586,12 @@ pub fn extensions(ds: &Dataset, home: &Path) -> Vec<Extension> {
         }
     }
     let tool_rows = tools(ds);
+    let mut activations: HashMap<(Agent, &str), u64> = HashMap::new();
+    for s in ds.sessions_in_range() {
+        for (name, n) in &s.skill_uses {
+            *activations.entry((s.agent, name.as_str())).or_default() += u64::from(*n);
+        }
+    }
     let mut out: Vec<Extension> = found
         .into_iter()
         .map(|(agent, kind, name)| {
@@ -1554,7 +1605,18 @@ pub fn extensions(ds: &Dataset, home: &Path) -> Vec<Extension> {
                     _ => t.skill.as_deref() == Some(name.as_str()),
                 })
                 .map(|t| t.calls)
-                .sum();
+                .sum::<u64>();
+            // A skill can be used without a tool call (slash command, Codex),
+            // and the Skill tool call also fires an activation: take the larger.
+            let calls = match kind {
+                "skill" => calls.max(
+                    activations
+                        .get(&(agent, name.as_str()))
+                        .copied()
+                        .unwrap_or(0),
+                ),
+                _ => calls,
+            };
             Extension {
                 agent,
                 kind,
@@ -1867,14 +1929,25 @@ pub(crate) mod tests {
         };
         db::insert_run(&conn, &run).unwrap();
         let kv = |k: &str, v: &str| json!({ "key": k, "value": { "stringValue": v } });
-        let rec = |name: &str, t: i64, extra: Vec<Value>| {
+        // Shape observed from codex-cli 0.179 (docs/otel-events.md): eventName is
+        // a tracing call site, timeUnixNano is "0" and the time is in event.timestamp.
+        let rec = |name: &str, sec: u32, extra: Vec<Value>| {
             let mut attrs = vec![
                 kv("event.name", name),
+                kv(
+                    "event.timestamp",
+                    &format!("2026-12-22T00:23:{sec:02}.000Z"),
+                ),
                 kv("conversation.id", "conv"),
                 kv("model", "gpt-5.5-codex"),
             ];
             attrs.extend(extra);
-            json!({ "timeUnixNano": t.to_string(), "attributes": attrs })
+            json!({
+                "eventName": "event otel/src/events/session_telemetry.rs:398",
+                "timeUnixNano": "0",
+                "severityText": "INFO",
+                "attributes": attrs,
+            })
         };
         store_logs(
             &mut conn,
@@ -1882,6 +1955,12 @@ pub(crate) mod tests {
             Agent::Codex,
             vec![
                 rec("codex.conversation_starts", 1, vec![]),
+                // Not a model request: ignored.
+                rec(
+                    "codex.api_request",
+                    1,
+                    vec![kv("duration_ms", "722"), kv("endpoint", "/models")],
+                ),
                 rec("codex.user_prompt", 2, vec![]),
                 rec("codex.api_request", 3, vec![kv("duration_ms", "800")]),
                 rec(
@@ -1900,7 +1979,7 @@ pub(crate) mod tests {
                     vec![
                         kv("tool_name", "shell"),
                         kv("decision", "denied"),
-                        kv("source", "user"),
+                        kv("source", "User"),
                     ],
                 ),
                 rec(
@@ -1910,7 +1989,40 @@ pub(crate) mod tests {
                         kv("tool_name", "shell"),
                         kv("success", "false"),
                         kv("duration_ms", "200"),
+                        kv("mcp_server", ""),
                     ],
+                ),
+                rec(
+                    "codex.tool_result",
+                    7,
+                    vec![
+                        kv("tool_name", "search"),
+                        kv("success", "true"),
+                        kv("mcp_server", "docs"),
+                    ],
+                ),
+                rec(
+                    "codex.tool_decision",
+                    8,
+                    vec![
+                        kv("decision", "denied_with_network_policy_deny"),
+                        kv("source", "User"),
+                    ],
+                ),
+                rec(
+                    "codex.tool_decision",
+                    8,
+                    vec![
+                        kv("decision", "approved"),
+                        kv("source", "AutomatedReviewer"),
+                    ],
+                ),
+                rec("codex.skill_invocation", 9, vec![kv("skill.name", "pdf")]),
+                // Priced long after the turn ended.
+                rec(
+                    "codex.turn_cost",
+                    59,
+                    vec![kv("usage.estimated_usd", "0.042")],
                 ),
             ],
         );
@@ -1927,10 +2039,67 @@ pub(crate) mod tests {
                 cache_creation: 0
             }
         );
-        assert_eq!(s.kpi.rejects, 1);
-        assert_eq!(s.kpi.interventions, 1);
+        assert_eq!(s.kpi.rejects, 2);
+        assert_eq!(s.kpi.interventions, 2, "AutomatedReviewer is not human");
+        assert_eq!(s.skill_uses.get("pdf"), Some(&1));
+        assert!(s.kpi.cost_reported, "turn_cost prices the session");
+        assert!((s.kpi.cost_usd - 0.042).abs() < 1e-9);
+        assert_eq!(
+            s.ended_at.to_rfc3339(),
+            "2026-12-22T00:23:09+00:00",
+            "late turn_cost does not stretch the session"
+        );
         assert_eq!(s.kpi.tool_errors, 1);
+        assert_eq!(s.kpi.api_requests, 1, "/models is not a model request");
         assert_eq!(s.kpi.ai_time_ms, 1000.0);
+        let tools: Vec<_> = s.turns[0]
+            .tools
+            .iter()
+            .map(|c| (c.tool.name.as_str(), c.tool.mcp_server.as_deref()))
+            .collect();
+        assert_eq!(tools, [("shell", None), ("search", Some("docs"))]);
+        assert_eq!(
+            s.turns[0].started_at.to_rfc3339(),
+            "2026-12-22T00:23:01+00:00"
+        );
+    }
+
+    #[test]
+    fn codex_without_turn_cost_has_unknown_cost() {
+        let (_dir, mut conn) = temp_db();
+        let run = NewRun {
+            agent: Agent::Codex,
+            ..sample_run("c1")
+        };
+        db::insert_run(&conn, &run).unwrap();
+        let kv = |k: &str, v: &str| json!({ "key": k, "value": { "stringValue": v } });
+        store_logs(
+            &mut conn,
+            "c1",
+            Agent::Codex,
+            vec![json!({ "timeUnixNano": "5", "attributes": [
+                kv("event.name", "codex.sse_event"),
+                kv("conversation.id", "conv"),
+                kv("event.kind", "response.completed"),
+                kv("input_token_count", "1000"),
+                kv("cached_token_count", "600"),
+                kv("cache_write_token_count", "100"),
+                kv("output_token_count", "50"),
+                kv("tool_token_count", "1050"),
+            ] })],
+        );
+        let d = run_detail(&conn, "c1").unwrap().unwrap();
+        let s = &d.sessions[0];
+        assert_eq!(
+            s.kpi.tokens,
+            Tokens {
+                input: 300,
+                output: 50,
+                cache_read: 600,
+                cache_creation: 100
+            },
+            "input excludes cached and cache-write tokens; tool_token_count is ignored"
+        );
         assert!(!s.kpi.cost_reported);
         let k = Kpis::compute([&d.run], &d.sessions);
         assert_eq!(k.avg_cost_per_session, None, "unknown cost is not $0");
@@ -2181,15 +2350,30 @@ pub(crate) mod tests {
         std::fs::write(home.path().join(".claude/skills/pdf/SKILL.md"), "").unwrap();
         let ds = load_all(&conn);
         let ext = extensions(&ds, home.path());
+        assert!(ext.iter().all(|e| e.calls == 0));
+        // A skill activation without a tool call counts as use.
+        let mut conn = conn;
+        db::insert_run(&conn, &sample_run("r1")).unwrap();
+        store_logs(
+            &mut conn,
+            "r1",
+            Agent::Claude,
+            vec![claude_record(
+                "skill_activated",
+                "s",
+                (Utc::now().timestamp() - 60) * SEC,
+                &[("skill.name", "pdf")],
+            )],
+        );
+        let ds = load_all(&conn);
+        let ext = extensions(&ds, home.path());
+        let pdf = ext.iter().find(|e| e.name == "pdf").unwrap();
+        assert_eq!(pdf.calls, 1);
+        let ext: Vec<_> = ext.into_iter().filter(|e| e.name != "pdf").collect();
         let names: Vec<(&str, &str)> = ext.iter().map(|e| (e.kind, e.name.as_str())).collect();
         assert_eq!(
             names,
-            [
-                ("mcp", "github"),
-                ("mcp", "slack"),
-                ("skill", "pdf"),
-                ("mcp", "docs")
-            ]
+            [("mcp", "github"), ("mcp", "slack"), ("mcp", "docs")]
         );
         assert!(ext.iter().all(|e| e.calls == 0));
     }

@@ -71,7 +71,8 @@ pub fn render(ds: &Dataset, prev: &Kpis, days: u32) -> String {
     let _ = writeln!(
         out,
         "- Total Cost: {} | Avg Cost/Session: {}",
-        fmt_usd(k.cost_usd),
+        // Unknown (not $0) when no session reported cost, e.g. Codex only.
+        usd_opt((k.cost_sessions > 0).then_some(k.cost_usd)),
         usd_opt(k.avg_cost_per_session)
     );
     let prev_label = if days == 7 {
@@ -354,6 +355,7 @@ mod tests {
         assert!(md.starts_with("# devmem Report (3 days)"));
         assert!(md.contains("Project: x"));
         assert!(md.contains("- Runs: 0 | Sessions: 0"));
+        assert!(md.contains("- Total Cost: — | Avg Cost/Session: —"));
         assert!(md.contains("- (no data)"));
     }
 }
