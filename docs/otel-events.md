@@ -175,7 +175,8 @@ devmem での集計結果（キャッシュヒット率 67.6%、コスト $0.142
 ### 3.1 設定（devmem run が渡すもの）
 
 ```text
-codex -c 'otel.exporter={otlp-http={endpoint="http://127.0.0.1:<port>/v1/logs",protocol="json"}}' <args...>
+codex -c 'otel.exporter={otlp-http={endpoint="http://127.0.0.1:<port>/v1/logs",protocol="json"}}' \
+      -c otel.log_user_prompt=false -c otel.log_agent_responses=false <args...>
 ```
 
 - `otel.exporter`（ログ）。既定は `none`。`otlp-http` の `endpoint` は**信号ごとの完全な URL** で、そのまま使われる。`protocol` は `"binary"` か `"json"` で、**必須**。`headers`、`tls` も書ける。

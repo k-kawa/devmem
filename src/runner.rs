@@ -83,12 +83,24 @@ pub fn launch_spec(agent: Agent, port: u16, agent_args: &[String]) -> LaunchSpec
             let exporter = format!(
                 r#"otel.exporter={{otlp-http={{endpoint="{endpoint}/v1/logs",protocol="json"}}}}"#
             );
-            let mut args = vec!["-c".to_owned(), exporter];
+            // Also force prompt/response text off, overriding ~/.codex/config.toml
+            // for this launch only (devmem never stores prompt bodies).
+            let mut args = vec![
+                "-c".to_owned(),
+                exporter,
+                "-c".to_owned(),
+                "otel.log_user_prompt=false".to_owned(),
+                "-c".to_owned(),
+                "otel.log_agent_responses=false".to_owned(),
+            ];
             args.extend_from_slice(agent_args);
             LaunchSpec {
                 program: "codex".into(),
                 args,
-                env: env(&[("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint)]),
+                // No OTEL_* env: Codex takes the endpoint from `-c`, and the
+                // variables would leak into commands it runs, whose own
+                // telemetry would then be recorded as this run.
+                env: Vec::new(),
             }
         }
         Agent::Other => LaunchSpec {
@@ -157,8 +169,18 @@ pub fn git_context(cwd: &Path) -> GitContext {
     }
 }
 
-/// `+added/-deleted` from `git diff --shortstat <base>` (includes uncommitted
-/// changes to tracked files).
+/// Snapshot of the working tree's tracked files at launch, so that changes
+/// that were already uncommitted are not attributed to the agent.
+/// `git stash create` stores a commit object without touching the index or
+/// working tree, and prints nothing when the tree is clean (then: HEAD).
+pub fn worktree_snapshot(cwd: &Path, head: Option<&str>) -> Option<String> {
+    head?;
+    git(cwd, &["stash", "create"]).or_else(|| head.map(str::to_owned))
+}
+
+/// `+added/-deleted` from `git diff --shortstat <base>`: the working tree's
+/// tracked files compared with `base` (a snapshot, a commit, or the empty
+/// tree when None).
 pub fn diff_stat(cwd: &Path, base: Option<&str>) -> (i64, i64) {
     let base = base.unwrap_or(EMPTY_TREE);
     git(cwd, &["diff", "--shortstat", base])
@@ -253,6 +275,7 @@ async fn run_async(opts: RunOptions) -> Result<ExitCode> {
     let conn = db::open(&db_path)?;
     let cwd = std::env::current_dir()?;
     let git = git_context(&cwd);
+    let baseline = worktree_snapshot(&cwd, git.head.as_deref());
     let rules = rules_info(git.root.as_deref(), &cwd);
     let run_id = uuid::Uuid::new_v4().to_string();
 
@@ -317,7 +340,7 @@ async fn run_async(opts: RunOptions) -> Result<ExitCode> {
 
     let end = git_context(&cwd);
     let (added, deleted) = if git.root.is_some() {
-        diff_stat(&cwd, git.head.as_deref())
+        diff_stat(&cwd, baseline.as_deref())
     } else {
         (0, 0)
     };
@@ -446,16 +469,17 @@ mod tests {
             [
                 "-c",
                 r#"otel.exporter={otlp-http={endpoint="http://127.0.0.1:4000/v1/logs",protocol="json"}}"#,
+                "-c",
+                "otel.log_user_prompt=false",
+                "-c",
+                "otel.log_agent_responses=false",
                 "exec",
                 "fix it"
             ]
         );
-        assert_eq!(
-            spec.env,
-            [(
-                "OTEL_EXPORTER_OTLP_ENDPOINT".to_owned(),
-                "http://127.0.0.1:4000".to_owned()
-            )]
+        assert!(
+            spec.env.is_empty(),
+            "no OTEL_* env leaks into Codex's commands"
         );
     }
 
@@ -550,6 +574,23 @@ mod tests {
 
         std::fs::write(repo.join("a.txt"), "1\nchanged\n3\n").unwrap();
         assert_eq!(diff_stat(&repo, Some(&head)), (2, 1));
+
+        // Changes that existed before launch are not the agent's.
+        let snapshot = worktree_snapshot(&repo, Some(&head)).unwrap();
+        assert_ne!(snapshot, head, "dirty tree gets its own snapshot");
+        assert_eq!(diff_stat(&repo, Some(&snapshot)), (0, 0));
+        std::fs::write(repo.join("a.txt"), "1\nchanged\n3\n4\n").unwrap();
+        assert_eq!(diff_stat(&repo, Some(&snapshot)), (1, 0));
+        // The snapshot leaves the working tree and index alone.
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "1\nchanged\n3\n4\n"
+        );
+
+        // A clean tree uses HEAD; no commits means no snapshot.
+        run(&["checkout", "--", "a.txt"]);
+        assert_eq!(worktree_snapshot(&repo, Some(&head)), Some(head.clone()));
+        assert_eq!(worktree_snapshot(&repo, None), None);
     }
 
     #[test]

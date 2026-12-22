@@ -167,21 +167,42 @@ fn configure(conn: &Connection) -> Result<()> {
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
-    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let current = usize::try_from(current).unwrap_or(usize::MAX);
-    if current > MIGRATIONS.len() {
-        bail!(
-            "database schema v{current} is newer than this devmem (v{}); upgrade devmem",
-            MIGRATIONS.len()
-        );
+    migrate_with(conn, MIGRATIONS)
+}
+
+fn user_version(conn: &Connection) -> Result<usize> {
+    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    Ok(usize::try_from(v).unwrap_or(usize::MAX))
+}
+
+/// Applies pending `migrations`. Several `devmem run` may start at once after
+/// an upgrade, so the version is re-read inside an IMMEDIATE transaction
+/// (which takes the write lock): a second process waits, then sees the new
+/// version and applies nothing.
+fn migrate_with(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
+    let check = |current: usize| {
+        if current > migrations.len() {
+            bail!(
+                "database schema v{current} is newer than this devmem (v{}); upgrade devmem",
+                migrations.len()
+            );
+        }
+        Ok(())
+    };
+    let current = user_version(conn)?;
+    check(current)?;
+    if current == migrations.len() {
+        return Ok(());
     }
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
-        let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let current = user_version(&tx)?;
+    check(current)?;
+    for (i, sql) in migrations.iter().enumerate().skip(current) {
         tx.execute_batch(sql)
             .with_context(|| format!("migration v{} failed", i + 1))?;
-        tx.pragma_update(None, "user_version", i64::try_from(i + 1)?)?;
-        tx.commit()?;
     }
+    tx.pragma_update(None, "user_version", i64::try_from(migrations.len())?)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -608,6 +629,36 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn concurrent_migrations_apply_once() {
+        // v2 is not idempotent: applying it twice would fail.
+        let v2 = "ALTER TABLE runs ADD COLUMN extra TEXT;";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.db");
+        drop(open(&path).unwrap());
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut conn = Connection::open(&path).unwrap();
+                    configure(&conn).unwrap();
+                    migrate_with(&mut conn, &[MIGRATIONS[0], v2])
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        let conn = open_raw(&path);
+        assert_eq!(user_version(&conn).unwrap(), 2);
+    }
+
+    fn open_raw(path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        configure(&conn).unwrap();
+        conn
     }
 
     #[test]

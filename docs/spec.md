@@ -157,10 +157,10 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
    * devmem の終了コードは子プロセスの終了コードをそのまま返す（シグナルで終わった場合は `128 + シグナル番号`）。
 5. **終了処理とサマリー表示**:
    * 子プロセスの終了を検知した後、直前のOTLPフラッシュ到着を待つために短時間（300ms）待機してからレシーバーを停止する。
-   * `git diff --shortstat <start_commit>`（未コミット差分含む）を実行して `lines_added` / `lines_deleted` と `end_commit` を取得し、`runs` を `status = 'completed'`, `ended_at = CURRENT_TIMESTAMP` に更新する。
+   * 起動時の作業ツリーの控え（`git stash create`。作業ツリーとインデックスは変えない。きれいなら `HEAD`）に対して `git diff --shortstat` を実行して `lines_added` / `lines_deleted` を、`HEAD` から `end_commit` を取得し、`runs` を `status = 'completed'`, `ended_at = CURRENT_TIMESTAMP` に更新する。
    * 変更行数が `0` かつ `--mode` 未指定の場合は、自動で `mode = 'plan'` として保存する。Git 管理外では変更の有無が分からないため、自動判定せず既定値（`edit`）のままにする。
    * 子プロセスがシグナルで終了した場合は `status = 'aborted'`、それ以外は `completed` とする。
-   * 起動時にコミットがなかった場合は、空ツリー（`4b825dc6…`）を基準に `git diff --shortstat` を取る。未追跡ファイルは数えない。
+   * 起動前から残っていた未コミットの変更はエージェントの変更として数えない（数えると、調べものだけの Run が `plan` にならない）。起動時にコミットがなかった場合は、空ツリー（`4b825dc6…`）を基準にする。未追跡ファイルは数えない。
    * 終了時に `raw_otel_events` から該当 `run_id` の簡易集計を行い、1行サマリーを表示する：
 
      ```text
@@ -176,7 +176,7 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 | エージェント | 起動コマンドと注入設定 | 備考 |
 | :--- | :--- | :--- |
 | **`claude`** | コマンド: `claude <args...>`<br>注入環境変数:<br>`CLAUDE_CODE_ENABLE_TELEMETRY=1`<br>`OTEL_LOGS_EXPORTER=otlp`<br>`OTEL_METRICS_EXPORTER=otlp`<br>`OTEL_EXPORTER_OTLP_PROTOCOL=http/json`<br>`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>`<br>`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`<br>`OTEL_METRIC_EXPORT_INTERVAL=5000`<br>`OTEL_LOG_TOOL_DETAILS=1` | `OTEL_LOG_USER_PROMPTS` はデフォルト（非出力）を維持し、本文を保存せずプライバシーとDB容量を守る。本家の `/clear` で OTel の `session.id` が自動切替される。 |
-| **`codex`** | コマンド: `codex -c 'otel.exporter={otlp-http={endpoint="http://127.0.0.1:<port>/v1/logs",protocol="json"}}' <args...>`<br>注入環境変数:<br>`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:<port>` | `~/.codex/config.toml` を書き換えずCLI引数 `-c` でその場限り上書きするため、複数ターミナルで同時起動してもポートが競合しない。 |
+| **`codex`** | コマンド: `codex -c 'otel.exporter={otlp-http={endpoint="http://127.0.0.1:<port>/v1/logs",protocol="json"}}' -c otel.log_user_prompt=false -c otel.log_agent_responses=false <args...>`<br>注入環境変数: なし | `~/.codex/config.toml` を書き換えずCLI引数 `-c` でその場限り上書きするため、複数ターミナルで同時起動してもポートが競合しない。`config.toml` でプロンプト本文や応答本文の記録が有効になっていても、この起動では止める。Codex は宛先を `-c` から読むので `OTEL_*` の環境変数は渡さない（渡すと Codex が実行するコマンドに引き継がれ、そのアプリのテレメトリーがこの Run に混ざる）。 |
 
 ---
 
@@ -219,12 +219,12 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
   * MCP / スキル：ツール名 `mcp__<server>__<tool>`、`tool_parameters`（`OTEL_LOG_TOOL_DETAILS=1`）の `mcp_server_name` / `mcp_tool_name` / `skill_name`、Codex の `tool_result.mcp_server` から判別する。スキルの利用は `claude_code.skill_activated` / `codex.skill_invocation` の `skill.name` でも数え、「未使用のスキル」はツール呼び出しと利用イベントの多いほうで判定する。
 * **ツール連続エラー**：ツールごとに失敗の連続を数える。間に別のツールの呼び出しが挟まっても連続は切れず、同じツールの成功で切れる。
 * **人間拒否・中断多発**：`user_reject` と `user_abort` の合計が 2 回以上。
-* **異常な長期化・高コスト**：そのセッション開始前 30 日間の同エージェントのセッションを基準にする。基準のセッションが 5 件未満なら判定しない（データが少ないうちの誤検知を避ける）。
+* **異常な長期化・高コスト**：そのセッション開始前 30 日間の同エージェントのセッションを、プロジェクトを問わず基準にする（プロジェクトで絞り込んでも判定は変わらない）。基準のセッションが 5 件未満なら判定しない（データが少ないうちの誤検知を避ける）。コストの基準はコストを報告したセッションだけで作り、それが 5 件未満か、そのセッション自身のコストが不明なら判定しない。
 * **エラー率**（ターン番号帯）：ツール結果のうち失敗の割合。
 * **`/clear` 推奨の目安**：1〜5 ターン帯と比べて、1 ターンあたりコストが 2 倍以上、またはツールエラー率が 2 倍以上かつ 10pt 以上高い最初の帯（3 ターン以上あるもの）の直前のターン数。
 * **metrics の補助利用**：あるセッションの logs にトークンもコストも一つもないときだけ、`claude_code.cost.usage` / `claude_code.token.usage` の metrics で補う。
 * **plan → edit 比較**：期間内の Run を `(project, branch)` でまとめて 1 作業とする。最初の `edit` より前に `plan` がある作業と、すべて `edit` の作業を比べる。いろいろな作業が混ざる `main` / `master` / `develop` / `trunk` / `HEAD` とブランチなしは除く。
-* **Before / After の境界**：`annotations`（`project` が NULL なら全プロジェクト）と、同じプロジェクトで直前の Run と `rules_hash` が変わった Run の開始時刻。
+* **Before / After の境界**：`annotations`（`project` が NULL なら全プロジェクト）と、同じプロジェクトで直前の Run と `rules_hash` が変わった Run の開始時刻。ルールファイルが無い状態（`rules_hash` が NULL）も 1 つの状態として扱い、消したときと戻したときも境界にする。
 
 ---
 

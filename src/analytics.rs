@@ -813,9 +813,13 @@ pub fn build_sessions(run: &Run, rows: &[RawEvent]) -> Vec<Session> {
 // ---------------------------------------------------------------------------
 
 fn detect_struggles(sessions: &mut [Session]) {
-    let snapshot: Vec<(Agent, DateTime<Utc>, u32, f64)> = sessions
+    // (agent, start, turns, cost if reported)
+    let snapshot: Vec<(Agent, DateTime<Utc>, u32, Option<f64>)> = sessions
         .iter()
-        .map(|s| (s.agent, s.started_at, s.kpi.turns, s.kpi.cost_usd))
+        .map(|s| {
+            let cost = s.kpi.cost_reported.then_some(s.kpi.cost_usd);
+            (s.agent, s.started_at, s.kpi.turns, cost)
+        })
         .collect();
     for (i, s) in sessions.iter_mut().enumerate() {
         let k = &s.kpi;
@@ -853,13 +857,17 @@ fn detect_struggles(sessions: &mut [Session]) {
         if baseline.len() >= MIN_BASELINE_SESSIONS {
             let n = baseline.len() as f64;
             let avg_turns = baseline.iter().map(|b| f64::from(b.2)).sum::<f64>() / n;
-            let avg_cost = baseline.iter().map(|b| b.3).sum::<f64>() / n;
             if avg_turns > 0.0 && f64::from(k.turns) >= OUTLIER_RATIO * avg_turns {
                 reasons.push(Reason {
                     kind: ReasonKind::HighTurns,
                     label: format!("high_turns({:.1}x avg)", f64::from(k.turns) / avg_turns),
                 });
             }
+        }
+        // Unknown cost is not $0: average only sessions that reported cost.
+        let costs: Vec<f64> = baseline.iter().filter_map(|b| b.3).collect();
+        if k.cost_reported && costs.len() >= MIN_BASELINE_SESSIONS {
+            let avg_cost = costs.iter().sum::<f64>() / costs.len() as f64;
             if avg_cost > 0.0 && k.cost_usd >= OUTLIER_RATIO * avg_cost {
                 reasons.push(Reason {
                     kind: ReasonKind::HighCost,
@@ -894,7 +902,10 @@ impl Dataset {
         project: Option<&str>,
     ) -> Result<Self> {
         let lookback = from - Duration::days(BASELINE_DAYS);
-        let runs = db::list_runs(conn, lookback, to, project)?;
+        // All projects are loaded so the outlier baseline ("same agent",
+        // spec 5.3) does not change with the project filter; the filter is
+        // applied after struggle detection.
+        let mut runs = db::list_runs(conn, lookback, to, None)?;
         let ids: Vec<&str> = runs.iter().map(|r| r.id.as_str()).collect();
         let rows = db::events_for_runs(conn, &ids)?;
         let mut by_run: HashMap<String, Vec<RawEvent>> = HashMap::new();
@@ -909,6 +920,10 @@ impl Dataset {
             .collect();
         sessions.sort_by_key(|s| s.started_at);
         detect_struggles(&mut sessions);
+        if let Some(p) = project {
+            runs.retain(|r| r.project == p);
+            sessions.retain(|s| s.project == p);
+        }
         let annotations = db::list_annotations(conn, lookback, to, project)?;
         Ok(Self {
             from,
@@ -1370,11 +1385,12 @@ pub fn boundaries(ds: &Dataset) -> Vec<Boundary> {
             prev_rules_bytes: None,
         });
     }
+    // "No rule files" (rules_hash NULL) is a state too: removing the files
+    // and bringing them back are both boundaries.
     let mut last: HashMap<&str, &Run> = HashMap::new();
     for r in &ds.runs {
-        let Some(hash) = &r.rules_hash else { continue };
         if let Some(prev) = last.get(r.project.as_str())
-            && prev.rules_hash.as_ref() != Some(hash)
+            && prev.rules_hash != r.rules_hash
             && ds.in_range(r.started_at)
         {
             out.push(Boundary {
@@ -1385,11 +1401,11 @@ pub fn boundaries(ds: &Dataset) -> Vec<Boundary> {
                     "{}: rules {} -> {}",
                     r.project,
                     short_hash(prev.rules_hash.as_deref()),
-                    short_hash(Some(hash))
+                    short_hash(r.rules_hash.as_deref())
                 ),
                 category: Some(Category::Rules),
                 annotation_id: None,
-                rules_hash: Some(hash.clone()),
+                rules_hash: r.rules_hash.clone(),
                 rules_bytes: Some(r.rules_bytes),
                 prev_rules_hash: prev.rules_hash.clone(),
                 prev_rules_bytes: Some(prev.rules_bytes),
@@ -1956,6 +1972,60 @@ pub(crate) mod tests {
         assert!(ds.sessions[..5].iter().all(|s| s.reasons.is_empty()));
     }
 
+    /// Stores one session per spec (project, cost or None for "not reported"),
+    /// one day apart, oldest first.
+    fn seed_sessions(conn: &mut Connection, specs: &[(&'static str, Option<&str>)]) {
+        let now = Utc::now();
+        for (i, (project, cost)) in specs.iter().enumerate() {
+            let id = format!("r{i}");
+            let run = NewRun {
+                project,
+                ..sample_run(&id)
+            };
+            db::insert_run(conn, &run).unwrap();
+            let start = now - Duration::days((specs.len() - i) as i64);
+            set_started(conn, &id, start);
+            let t = start.timestamp() * SEC;
+            let mut recs = vec![prompt(&id, t)];
+            match cost {
+                Some(c) => recs.push(api(&id, t + 1, c, "1", "0")),
+                None => recs.push(tool(&id, t + 1, "Bash", true)),
+            }
+            store_logs(conn, &id, Agent::Claude, recs);
+        }
+    }
+
+    #[test]
+    fn cost_baseline_ignores_unreported_cost() {
+        let (_dir, mut conn) = temp_db();
+        let mut specs = vec![("devmem", Some("0.10")); 5];
+        specs.extend([("devmem", None); 5]);
+        specs.push(("devmem", Some("0.15")));
+        seed_sessions(&mut conn, &specs);
+        let ds = load_all(&conn);
+        // Counting the 5 unknown costs as $0 would make 0.15 "3.0x avg".
+        assert!(ds.sessions.last().unwrap().reasons.is_empty());
+    }
+
+    #[test]
+    fn struggle_flags_do_not_depend_on_the_project_filter() {
+        let (_dir, mut conn) = temp_db();
+        let mut specs = vec![("other", Some("0.10")); 5];
+        specs.push(("devmem", Some("0.50")));
+        seed_sessions(&mut conn, &specs);
+        let from = Utc::now() - Duration::days(10);
+        let to = Utc::now() + Duration::days(1);
+        let all = Dataset::load(&conn, from, to, None).unwrap();
+        let one = Dataset::load(&conn, from, to, Some("devmem")).unwrap();
+        assert_eq!(one.sessions.len(), 1);
+        assert_eq!(one.runs.len(), 1);
+        assert_eq!(
+            one.sessions[0].reasons,
+            all.sessions.last().unwrap().reasons
+        );
+        assert_eq!(one.sessions[0].reasons[0].label, "high_cost(5.0x avg)");
+    }
+
     #[test]
     fn codex_events_normalize() {
         let (_dir, mut conn) = temp_db();
@@ -2365,6 +2435,33 @@ pub(crate) mod tests {
         assert!((ba.after.avg_cost_per_session.unwrap() - 0.10).abs() < 1e-9);
         let ba = before_after(&ds, &bs[1], Window::Sessions(1));
         assert_eq!((ba.before.sessions, ba.after.sessions), (1, 1));
+    }
+
+    #[test]
+    fn removing_and_restoring_rule_files_are_boundaries() {
+        let (_dir, conn) = temp_db();
+        let now = Utc::now();
+        for (i, hash) in [Some("aaaaaa111111"), None, Some("aaaaaa111111")]
+            .iter()
+            .enumerate()
+        {
+            let id = format!("r{i}");
+            let run = NewRun {
+                rules_hash: *hash,
+                ..sample_run(&id)
+            };
+            db::insert_run(&conn, &run).unwrap();
+            set_started(&conn, &id, now - Duration::days(3 - i as i64));
+        }
+        let ds = load_all(&conn);
+        let labels: Vec<_> = boundaries(&ds).into_iter().map(|b| b.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "devmem: rules aaaaaa -> none",
+                "devmem: rules none -> aaaaaa"
+            ]
+        );
     }
 
     #[test]
