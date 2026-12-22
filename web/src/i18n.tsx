@@ -1,0 +1,336 @@
+import { createContext, useContext, useEffect, useMemo, type ReactNode } from "react";
+import { useStoredState } from "./hooks/useStoredState";
+
+export type Lang = "en" | "ja";
+
+/** English is the source of truth; `ja` must provide every key (checked by the type). */
+const en = {
+  appSubtitle: "How efficiently you use coding agents",
+  language: "Language",
+  filters: "Filters",
+  period: "Period",
+  days: (n: number) => `${n}d`,
+  from: "From",
+  to: "To",
+  project: "Project",
+  allProjects: "All",
+  granularity: "Granularity",
+  day: "Day",
+  week: "Week",
+  apiError: (msg: string) => `Cannot reach the API: ${msg}`,
+  noData: "No data",
+  tableView: "Show as table",
+  value: "Value",
+  date: "Date",
+  chartLabel: "Trend chart",
+  chartKeys: "Use the left and right arrow keys to move between dates",
+
+  // KPIs
+  kpiHead: ["Sessions", "Cost", "Cost/session", "Turns/session", "Cache", "Struggle rate", "Tool errors", "Interventions"],
+  metrics: {
+    avg_cost_per_session: "Cost per session",
+    cost_usd: "Total cost",
+    avg_turns: "Turns per session",
+    cache_hit_rate: "Cache hit rate",
+    struggle_rate: "Struggle rate",
+    tool_error_rate: "Tool error rate",
+    interventions: "Human interventions",
+    sessions: "Sessions",
+  },
+
+  // Overview
+  tileRuns: "Runs / sessions",
+  tileCost: "Total cost",
+  tileCostNote: (v: string) => `${v} per session`,
+  tileCache: "Cache hit rate",
+  tileStruggle: "Struggle rate",
+  tileStruggleNote: (n: number, m: number) => `${n} of ${m} sessions`,
+  tileInterventions: "Human interventions",
+  tileInterventionsNote: (r: number, a: number) => `${r} rejected · ${a} aborted`,
+  tileAiTime: "AI working time",
+  tileAiTimeNote: (v: string) => `${v} waiting / away`,
+  trend: "Trend",
+  trendSub:
+    "Vertical lines mark recorded changes (devmem note) and rule-file changes. Agents that do not report cost (Codex) leave gaps.",
+  metric: "Metric",
+  splitBy: "Split by",
+  splitNone: "Combined",
+  splitAgent: "By agent",
+  splitMode: "By mode",
+  beforeAfter: "Before / after changes",
+  beforeAfterSub: "Sessions just before and after each recorded change and rule-file change",
+  window: "Window",
+  window7: "±7 days",
+  window14: "±14 days",
+  window10s: "±10 sessions",
+  noChanges: "No changes recorded in this period",
+  when: "When",
+  change: "Change",
+  before: "Before",
+  after: "After",
+  changes: "Recorded changes",
+  global: "All projects",
+  delete: "Delete",
+  noNotes: "Nothing recorded yet",
+  notePlaceholder: "e.g. Added a test-first rule to CLAUDE.md",
+  noteLabel: "What changed",
+  category: "Category",
+  scope: "Applies to",
+  record: "Record",
+  groups: "Compare groups",
+  group: "Group",
+  groupAgent: "Agent",
+  groupMode: "Mode",
+  groupProject: "Project",
+  groupRules: "Rules (rules_hash)",
+
+  // Struggles
+  struggles: "Struggled sessions",
+  strugglesSub:
+    "3+ consecutive failures of one tool, 2+ rejections or aborts, or 2× the agent's 30-day average turns or cost",
+  noStruggles: "No struggled sessions in this period",
+  agent: "Agent",
+  reasons: "Reasons",
+  turns: "Turns",
+  cost: "Cost",
+  timeline: "Turn-by-turn timeline",
+  timelineEmpty: "Pick a session or a run to see each turn's duration, tokens, tools, errors and rejections",
+  runs: "Runs",
+  runsSub: "You can fix the mode and add a note here",
+  started: "Started",
+  mode: "Mode",
+  note: "Note",
+  sessions: "Sessions",
+  linesChanged: "Lines",
+  noRuns: "No runs yet. Start recording with devmem run claude",
+
+  // Timeline
+  loadFailed: (msg: string) => `Could not load: ${msg}`,
+  loading: "Loading…",
+  noEvents: "This run has no recorded events",
+  sessionHeading: (id: string, turns: number, cost: string, cache: string) =>
+    `Session ${id} · ${turns} turns · ${cost} · cache ${cache}`,
+  costUnknown: "cost unknown",
+  fromMetrics: " (filled in from metrics)",
+  wait: "Wait",
+  duration: "Duration",
+  tokens: "Tokens",
+  tools: "Tools",
+  human: "Human",
+  failed: (n: number) => ` (${n} failed)`,
+  apiErrors: (n: number) => `API errors ${n}`,
+  rejected: (n: number) => `Rejected ${n}`,
+  aborted: (n: number) => `Aborted ${n}`,
+  approved: (n: number) => `Approved ${n}`,
+
+  // Context health
+  cacheTrend: "Cache hit rate",
+  cacheTrendSub: "cache_read ÷ (input + cache_read + cache_creation)",
+  bandCost: "Cost per turn by turn number",
+  bandCostSub: "Which turn of the session (agents that report cost only)",
+  bandError: "Tool error rate by turn number",
+  bandErrorSub: "Share of tool results that failed",
+  costPerTurn: "Cost/turn",
+  errorRate: "Error rate",
+  nTurns: (n: number) => `${n} turns`,
+  nOfCalls: (e: number, c: number) => `${e} of ${c} calls`,
+  clearHint: (n: number) =>
+    `Cost or error rate jumps after turn ${n}. Consider running /clear around turn ${n}.`,
+  planVsEdit: "Plan → edit vs. straight to edit",
+  planVsEditSub: "Runs on the same project and branch count as one piece of work (main and similar branches excluded)",
+  planHead: ["Work items", "Cost/work", "Turns/work", "Interventions/work", "Tool error rate"],
+  planThenEdit: "Plan → edit",
+  editOnly: "Straight to edit",
+
+  // Tools & models
+  byModel: "By model",
+  modelHead: ["Cost", "Requests", "Input", "Output", "Cache read", "Cache write", "Cache rate"],
+  model: "Model",
+  byTool: "By tool, MCP server and skill",
+  byToolSub: "Most used first",
+  name: "Name",
+  kind: "Kind",
+  calls: "Calls",
+  toolHead: ["Calls", "Failed", "Error rate", "Avg duration", "Sessions"],
+  configured: "Configured MCP servers and skills",
+  configuredSub: "From ~/.claude.json, ~/.claude/skills, ~/.codex/config.toml and ~/.codex/skills. Least used first",
+  callsInPeriod: "Calls in period",
+  unused: "Unused",
+  notFound: "None found",
+};
+
+export type Messages = typeof en;
+
+const ja: Messages = {
+  appSubtitle: "コーディングエージェントの使い方の効率",
+  language: "言語",
+  filters: "絞り込み",
+  period: "期間",
+  days: (n) => `${n}日`,
+  from: "から",
+  to: "まで",
+  project: "プロジェクト",
+  allProjects: "すべて",
+  granularity: "粒度",
+  day: "日",
+  week: "週",
+  apiError: (msg) => `API に接続できません: ${msg}`,
+  noData: "データなし",
+  tableView: "表で見る",
+  value: "値",
+  date: "日付",
+  chartLabel: "推移のグラフ",
+  chartKeys: "左右キーで日付を移動",
+
+  kpiHead: ["セッション", "コスト", "コスト/セッション", "ターン/セッション", "キャッシュ", "沼り率", "ツールエラー", "介入"],
+  metrics: {
+    avg_cost_per_session: "セッションあたりコスト",
+    cost_usd: "コスト合計",
+    avg_turns: "セッションあたりターン数",
+    cache_hit_rate: "キャッシュヒット率",
+    struggle_rate: "沼り率",
+    tool_error_rate: "ツールエラー率",
+    interventions: "人間の介入回数",
+    sessions: "セッション数",
+  },
+
+  tileRuns: "Run / セッション",
+  tileCost: "コスト合計",
+  tileCostNote: (v) => `セッションあたり ${v}`,
+  tileCache: "キャッシュヒット率",
+  tileStruggle: "沼り率",
+  tileStruggleNote: (n, m) => `${n} / ${m} セッション`,
+  tileInterventions: "人間の介入",
+  tileInterventionsNote: (r, a) => `拒否 ${r} · 中断 ${a}`,
+  tileAiTime: "AI 実稼働",
+  tileAiTimeNote: (v) => `待ち・離席 ${v}`,
+  trend: "推移",
+  trendSub:
+    "縦線は変更の記録（devmem note）とルールファイルの変更。コストを報告しないエージェント（Codex）は空白になります。",
+  metric: "指標",
+  splitBy: "分け方",
+  splitNone: "まとめる",
+  splitAgent: "エージェント別",
+  splitMode: "モード別",
+  beforeAfter: "変更の前後比較",
+  beforeAfterSub: "変更の記録とルールファイルの変更を境に、前後のセッションを比べます",
+  window: "比べる幅",
+  window7: "前後 7 日",
+  window14: "前後 14 日",
+  window10s: "前後 10 セッション",
+  noChanges: "この期間に変更の記録はありません",
+  when: "日時",
+  change: "変更",
+  before: "前",
+  after: "後",
+  changes: "変更の記録",
+  global: "全体",
+  delete: "削除",
+  noNotes: "記録はまだありません",
+  notePlaceholder: "例: CLAUDE.md にテスト先行ルールを追加",
+  noteLabel: "変更の内容",
+  category: "種類",
+  scope: "対象",
+  record: "記録する",
+  groups: "グループ比較",
+  group: "グループ",
+  groupAgent: "エージェント",
+  groupMode: "モード",
+  groupProject: "プロジェクト",
+  groupRules: "ルール (rules_hash)",
+
+  struggles: "沼ったセッション",
+  strugglesSub: "同じツールの 3 回以上の連続エラー、拒否・中断 2 回以上、直近 30 日平均の 2 倍以上のターン数・コスト",
+  noStruggles: "この期間に沼ったセッションはありません",
+  agent: "エージェント",
+  reasons: "理由",
+  turns: "ターン",
+  cost: "コスト",
+  timeline: "ターン別タイムライン",
+  timelineEmpty: "セッションか Run を選ぶと、ターンごとの所要時間・トークン・ツール・エラー・拒否が出ます",
+  runs: "Run 一覧",
+  runsSub: "モードとメモはここで直せます",
+  started: "開始",
+  mode: "モード",
+  note: "メモ",
+  sessions: "セッション",
+  linesChanged: "変更行",
+  noRuns: "Run はまだありません。devmem run claude で記録を始めます",
+
+  loadFailed: (msg) => `読み込めませんでした: ${msg}`,
+  loading: "読み込み中…",
+  noEvents: "この Run には記録されたイベントがありません",
+  sessionHeading: (id, turns, cost, cache) => `セッション ${id} · ${turns} ターン · ${cost} · キャッシュ ${cache}`,
+  costUnknown: "コスト不明",
+  fromMetrics: "（metrics で補完）",
+  wait: "待ち",
+  duration: "所要",
+  tokens: "トークン",
+  tools: "ツール",
+  human: "人間",
+  failed: (n) => ` (失敗 ${n})`,
+  apiErrors: (n) => `API エラー ${n}`,
+  rejected: (n) => `拒否 ${n}`,
+  aborted: (n) => `中断 ${n}`,
+  approved: (n) => `承認 ${n}`,
+
+  cacheTrend: "キャッシュヒット率の推移",
+  cacheTrendSub: "cache_read ÷ (input + cache_read + cache_creation)",
+  bandCost: "ターン番号帯ごとの 1 ターンあたりコスト",
+  bandCostSub: "セッションの何ターン目か（コストを報告するエージェントのみ）",
+  bandError: "ターン番号帯ごとのツールエラー率",
+  bandErrorSub: "失敗したツール結果の割合",
+  costPerTurn: "コスト/ターン",
+  errorRate: "エラー率",
+  nTurns: (n) => `${n} ターン`,
+  nOfCalls: (e, c) => `${e}/${c} 回`,
+  clearHint: (n) =>
+    `${n} ターンを超えるとコストかエラー率が跳ね上がっています。${n} ターン前後での /clear を検討してください。`,
+  planVsEdit: "plan → edit と、いきなり edit",
+  planVsEditSub: "同じプロジェクト・ブランチの Run を 1 つの作業として比べます（main などは除く）",
+  planHead: ["作業数", "コスト/作業", "ターン/作業", "介入/作業", "ツールエラー率"],
+  planThenEdit: "plan → edit",
+  editOnly: "いきなり edit",
+
+  byModel: "モデル別",
+  modelHead: ["コスト", "リクエスト", "入力", "出力", "キャッシュ読込", "キャッシュ作成", "キャッシュ率"],
+  model: "モデル",
+  byTool: "ツール・MCP・スキル別",
+  byToolSub: "呼び出しの多い順",
+  name: "名前",
+  kind: "種類",
+  calls: "呼び出し",
+  toolHead: ["回数", "失敗", "エラー率", "平均所要", "セッション"],
+  configured: "設定済みの MCP サーバーとスキル",
+  configuredSub: "~/.claude.json、~/.claude/skills、~/.codex/config.toml、~/.codex/skills から。使われていない順",
+  callsInPeriod: "この期間の呼び出し",
+  unused: "未使用",
+  notFound: "見つかりませんでした",
+};
+
+export const MESSAGES: Record<Lang, Messages> = { en, ja };
+
+/** English unless the browser prefers Japanese. */
+export const detectLang = (languages: readonly string[]): Lang =>
+  languages.some((l) => l.toLowerCase().startsWith("ja")) ? "ja" : "en";
+
+interface I18n {
+  lang: Lang;
+  setLang: (lang: Lang) => void;
+  t: Messages;
+}
+
+const I18nContext = createContext<I18n>({ lang: "en", setLang: () => {}, t: en });
+
+export function I18nProvider({ children }: { children: ReactNode }) {
+  const [lang, setLang] = useStoredState<Lang>("devmem.lang", detectLang(navigator.languages ?? [navigator.language]));
+  useEffect(() => {
+    document.documentElement.lang = lang === "ja" ? "ja" : "en";
+  }, [lang]);
+  // Anything unexpected in storage falls back to English.
+  const safe: Lang = lang === "ja" ? "ja" : "en";
+  const value = useMemo(() => ({ lang: safe, setLang, t: MESSAGES[safe] }), [safe, setLang]);
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+}
+
+export const useI18n = () => useContext(I18nContext);

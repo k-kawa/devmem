@@ -111,7 +111,7 @@ pub fn render(ds: &Dataset, prev: &Kpis, days: u32) -> String {
     );
 
     // 2. Struggles
-    let _ = writeln!(out, "\n## 2. Top Struggled Sessions (要振り返り)");
+    let _ = writeln!(out, "\n## 2. Top Struggled Sessions (to review)");
     let struggles = analytics::struggles(ds);
     if struggles.is_empty() {
         let _ = writeln!(out, "- none");
@@ -155,7 +155,7 @@ pub fn render(ds: &Dataset, prev: &Kpis, days: u32) -> String {
     for b in bands.iter().filter(|b| b.turns > 0) {
         any = true;
         let marker = match hint {
-            Some(h) if b.first_turn == h + 1 => format!("  <-- {h}ターン前後での /clear 推奨"),
+            Some(h) if b.first_turn == h + 1 => format!("  <-- consider /clear around turn {h}"),
             _ => String::new(),
         };
         let _ = writeln!(

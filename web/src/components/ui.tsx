@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useI18n } from "../i18n";
 
 export function Card({ title, sub, actions, children }: {
   title?: ReactNode;
@@ -38,7 +39,7 @@ export function Tag({ tone, children }: { tone?: "error" | "warning"; children: 
 
 /** Magnitude bar for table cells (one series, one color). */
 export function InlineBar({ value, max }: { value: number; max: number }) {
-  const width = max > 0 ? Math.max(1, (value / max) * 100) : 0;
+  const width = max > 0 && value > 0 ? Math.max(1, (value / max) * 100) : 0;
   return <div className="bar" style={{ width: `${width}%` }} />;
 }
 
@@ -66,9 +67,10 @@ export const Empty = ({ children }: { children: ReactNode }) => <div className="
 
 /** The table twin of a chart: every value stays reachable without hovering. */
 export function TableView({ head, rows }: { head: string[]; rows: ReactNode[][] }) {
+  const { t } = useI18n();
   return (
     <details className="table-view">
-      <summary>表で見る</summary>
+      <summary>{t.tableView}</summary>
       <div className="scroll">
         <table>
           <thead>

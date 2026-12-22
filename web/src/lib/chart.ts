@@ -1,10 +1,14 @@
 import type { ToolCall } from "../api/types";
 
-/** Rounds an axis maximum up to 1, 2, 2.5 or 5 times a power of ten. */
+/**
+ * Rounds an axis maximum up so that its quarters (the 4 gridlines) are clean
+ * numbers: 1, 2, 4, 6 or 8 times a power of ten.
+ */
 export function niceMax(v: number): number {
   if (!(v > 0)) return 1;
   const p = Math.pow(10, Math.floor(Math.log10(v)));
-  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+  // toPrecision drops float noise such as 6 * 0.1 = 0.6000000000000001.
+  for (const m of [1, 2, 4, 6, 8, 10]) if (m * p >= v) return Number((m * p).toPrecision(12));
   return 10 * p;
 }
 

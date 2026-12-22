@@ -1,14 +1,16 @@
 import type { TimelineResponse, Turn } from "../api/types";
 import { Empty, InlineBar, Tag } from "../components/ui";
 import { useApi } from "../hooks/useApi";
+import { useI18n } from "../i18n";
 import { groupConsecutive, totalTokens } from "../lib/chart";
-import { dateTime, duration, num, pct, usd } from "../lib/format";
+import { dateTime, duration, num, pct, timeOfDay, usd } from "../lib/format";
 
 /** Turn-by-turn view of one run (or one session of it): where errors chained and where the human stepped in. */
 export function Timeline({ runId, sessionKey }: { runId: string; sessionKey: string | null }) {
+  const { t } = useI18n();
   const { data, error, loading } = useApi<TimelineResponse>(`/api/runs/${encodeURIComponent(runId)}/timeline`);
-  if (error) return <Empty>読み込めませんでした: {error}</Empty>;
-  if (!data) return <Empty>読み込み中…</Empty>;
+  if (error) return <Empty>{t.loadFailed(error)}</Empty>;
+  if (!data) return <Empty>{t.loading}</Empty>;
 
   const sessions = data.sessions.filter((s) => !sessionKey || s.session.key === sessionKey);
   const maxTokens = Math.max(1, ...sessions.flatMap((s) => s.turns.map((t) => totalTokens(t.tokens))));
@@ -21,13 +23,17 @@ export function Timeline({ runId, sessionKey }: { runId: string; sessionKey: str
         {run.branch && ` (${run.branch})`} · {dateTime(run.started_at)} · run {run.id.slice(0, 8)}
         {run.title && ` · ${run.title}`}
       </p>
-      {sessions.length === 0 && <Empty>この Run には記録されたイベントがありません</Empty>}
+      {sessions.length === 0 && <Empty>{t.noEvents}</Empty>}
       {sessions.map(({ session: s, turns }) => (
         <div key={s.key}>
           <h3>
-            セッション {s.session_id?.slice(0, 8) ?? "-"} · {s.kpi.turns} ターン ·{" "}
-            {s.kpi.cost_reported ? usd(s.kpi.cost_usd) : "コスト不明"} · キャッシュ {pct(s.kpi.cache_hit_rate)}
-            {s.kpi.from_metrics && <span className="muted">（metrics で補完）</span>}
+            {t.sessionHeading(
+              s.session_id?.slice(0, 8) ?? "-",
+              s.kpi.turns,
+              s.kpi.cost_reported ? usd(s.kpi.cost_usd) : t.costUnknown,
+              pct(s.kpi.cache_hit_rate),
+            )}
+            {s.kpi.from_metrics && <span className="muted">{t.fromMetrics}</span>}
           </h3>
           {s.reasons.length > 0 && (
             <div>
@@ -43,13 +49,13 @@ export function Timeline({ runId, sessionKey }: { runId: string; sessionKey: str
               <thead>
                 <tr>
                   <th className="num">#</th>
-                  <th>開始</th>
-                  <th className="num">待ち</th>
-                  <th className="num">所要</th>
-                  <th className="bar-cell">トークン</th>
-                  <th className="num">コスト</th>
-                  <th>ツール</th>
-                  <th>人間</th>
+                  <th>{t.started}</th>
+                  <th className="num">{t.wait}</th>
+                  <th className="num">{t.duration}</th>
+                  <th className="bar-cell">{t.tokens}</th>
+                  <th className="num">{t.cost}</th>
+                  <th>{t.tools}</th>
+                  <th>{t.human}</th>
                 </tr>
               </thead>
               <tbody>
@@ -66,12 +72,13 @@ export function Timeline({ runId, sessionKey }: { runId: string; sessionKey: str
 }
 
 function TurnRow({ turn: t, maxTokens, costKnown }: { turn: Turn; maxTokens: number; costKnown: boolean }) {
+  const { t: m } = useI18n();
   const tokens = totalTokens(t.tokens);
   const approvals = t.interventions - t.rejects - t.aborts;
   return (
     <tr>
       <td className="num">{t.index}</td>
-      <td className="muted">{dateTime(t.started_at)}</td>
+      <td className="muted nowrap">{timeOfDay(t.started_at)}</td>
       <td className="num muted">{t.index > 1 ? duration(t.wait_ms) : ""}</td>
       <td className="num">{duration(t.duration_ms)}</td>
       <td className="bar-cell" title={`${tokens.toLocaleString()} tokens`}>
@@ -84,15 +91,15 @@ function TurnRow({ turn: t, maxTokens, costKnown }: { turn: Turn; maxTokens: num
           <Tag key={i} tone={g.errors ? "error" : undefined}>
             {g.name}
             {g.count > 1 && ` ×${g.count}`}
-            {g.errors > 0 && ` (失敗 ${g.errors})`}
+            {g.errors > 0 && m.failed(g.errors)}
           </Tag>
         ))}
-        {t.api_errors > 0 && <Tag tone="error">API エラー {t.api_errors}</Tag>}
+        {t.api_errors > 0 && <Tag tone="error">{m.apiErrors(t.api_errors)}</Tag>}
       </td>
       <td>
-        {t.rejects > 0 && <Tag tone="error">拒否 {t.rejects}</Tag>}
-        {t.aborts > 0 && <Tag tone="error">中断 {t.aborts}</Tag>}
-        {approvals > 0 && <Tag>承認 {approvals}</Tag>}
+        {t.rejects > 0 && <Tag tone="error">{m.rejected(t.rejects)}</Tag>}
+        {t.aborts > 0 && <Tag tone="error">{m.aborted(t.aborts)}</Tag>}
+        {approvals > 0 && <Tag>{m.approved(approvals)}</Tag>}
       </td>
     </tr>
   );

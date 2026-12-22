@@ -4,6 +4,7 @@ import { bucketDate, shortDate } from "../../lib/format";
 import { useWidth } from "../../hooks/useWidth";
 import { Empty, TableView } from "../ui";
 import { Tooltip, type TooltipState } from "./Tooltip";
+import { useI18n } from "../../i18n";
 
 export interface LineSeries {
   /** Entity key; picks the color (claude, codex, plan, ...). */
@@ -30,6 +31,7 @@ export function LineChart({ series, markers = [], format, yMax, height = 220 }: 
   yMax?: number;
   height?: number;
 }) {
+  const { t } = useI18n();
   const [ref, width] = useWidth<HTMLDivElement>();
   const [cursor, setCursor] = useState<number | null>(null);
 
@@ -93,9 +95,9 @@ export function LineChart({ series, markers = [], format, yMax, height = 220 }: 
       )}
       <div className="chart" ref={ref}>
         {!hasData ? (
-          <Empty>データなし</Empty>
+          <Empty>{t.noData}</Empty>
         ) : (
-          <svg viewBox={`0 0 ${W} ${height}`} height={height} role="img" aria-label="推移のグラフ">
+          <svg viewBox={`0 0 ${W} ${height}`} height={height} role="img" aria-label={t.chartLabel}>
             {[0, 1, 2, 3, 4].map((i) => {
               const v = (max * i) / 4;
               return (
@@ -108,11 +110,13 @@ export function LineChart({ series, markers = [], format, yMax, height = 220 }: 
               );
             })}
             {xs.map((d, i) =>
-              i % labelStep && i !== xs.length - 1 ? null : (
+              // Every labelStep-th date plus the last one, skipping a regular
+              // label that would sit right next to the last.
+              (i % labelStep === 0 && xs.length - 1 - i >= labelStep / 2) || i === xs.length - 1 ? (
                 <text key={d} x={x(i)} y={height - 6} textAnchor="middle">
                   {shortDate(bucketDate(d).toISOString())}
                 </text>
-              ),
+              ) : null,
             )}
             {markers.map((m, i) => {
               const mx = x(xs.indexOf(m.x));
@@ -152,7 +156,7 @@ export function LineChart({ series, markers = [], format, yMax, height = 220 }: 
               height={ih}
               fill="transparent"
               tabIndex={0}
-              aria-label="左右キーで日付を移動"
+              aria-label={t.chartKeys}
               onPointerMove={onPointer}
               onPointerLeave={() => setCursor(null)}
               onFocus={() => setCursor((c) => c ?? xs.length - 1)}
@@ -164,7 +168,7 @@ export function LineChart({ series, markers = [], format, yMax, height = 220 }: 
         <Tooltip tip={tip} containerWidth={W} />
       </div>
       <TableView
-        head={["日付", ...series.map((s) => s.name)]}
+        head={[t.date, ...series.map((s) => s.name)]}
         rows={xs.map((d) => [
           d,
           ...series.map((s) => {

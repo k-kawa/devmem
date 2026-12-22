@@ -22,10 +22,10 @@ const WATCHED: &[&str] = &[
 ];
 
 const PLACEHOLDER: &str = r#"<!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><title>devmem</title></head>
+<html lang="en"><head><meta charset="utf-8"><title>devmem</title></head>
 <body style="font-family: system-ui, sans-serif; padding: 24px">
-<p>このバイナリはダッシュボードなしでビルドされています（DEVMEM_SKIP_WEB_BUILD）。
-JSON API（/api/...）は使えます。</p>
+<p>This devmem binary was built without the dashboard (DEVMEM_SKIP_WEB_BUILD).
+The JSON API under /api/ is still available.</p>
 </body></html>
 "#;
 
@@ -79,7 +79,7 @@ fn npm(web: &Path, args: &[&str], out: &Path) {
         .status()
         .unwrap_or_else(|e| {
             panic!(
-                "failed to run `{program} {}` ({e}). Install Node.js 20+ and npm, \
+                "failed to run `{program} {}` ({e}). Install Node.js 20.19+ or 22.12+ and npm, \
                  or set {SKIP_ENV}=1 to build without the dashboard.",
                 args.join(" ")
             )

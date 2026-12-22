@@ -28,7 +28,9 @@ describe("chart helpers", () => {
   it("rounds axis maxima", () => {
     expect(niceMax(0)).toBe(1);
     expect(niceMax(17.2)).toBe(20);
-    expect(niceMax(0.31)).toBe(0.5);
+    expect(niceMax(0.31)).toBe(0.4);
+    expect(niceMax(2.3)).toBe(4); // quarters: 1, 2, 3
+    expect(niceMax(0.46)).toBe(0.6); // quarters: 0.15, 0.3, 0.45
   });
   it("groups consecutive tool calls", () => {
     const call = (name: string, success = true) => ({
@@ -56,5 +58,18 @@ describe("buildQuery", () => {
     expect(q.get("to")).toBe("2026-12-22");
     expect(q.get("project")).toBeNull();
     expect(q.get("group_by")).toBe("agent");
+  });
+});
+
+describe("i18n", () => {
+  it("defaults to English unless the browser prefers Japanese", async () => {
+    const { detectLang, MESSAGES } = await import("../i18n");
+    expect(detectLang(["en-US", "fr"])).toBe("en");
+    expect(detectLang([])).toBe("en");
+    expect(detectLang(["ja-JP", "en"])).toBe("ja");
+    expect(detectLang(["en-US", "ja"])).toBe("ja");
+    // Both languages provide every message with the same shape.
+    expect(Object.keys(MESSAGES.ja).sort()).toEqual(Object.keys(MESSAGES.en).sort());
+    expect(MESSAGES.ja.kpiHead).toHaveLength(MESSAGES.en.kpiHead.length);
   });
 });

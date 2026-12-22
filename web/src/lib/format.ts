@@ -38,6 +38,9 @@ export const dateTime = (iso: string): string =>
     minute: "2-digit",
   });
 
+export const timeOfDay = (iso: string): string =>
+  new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
 /** Local calendar date as YYYY-MM-DD. */
 export const isoDate = (d: Date): string =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

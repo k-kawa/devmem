@@ -491,6 +491,7 @@ impl Turn {
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct ModelStat {
+    /// Model requests; for Codex, completed responses (it logs no per-request event).
     pub requests: u64,
     pub errors: u64,
     pub tokens: Tokens,
@@ -603,6 +604,7 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
     let mut last_time: Option<i64> = None;
     let mut cost_reported = false;
     let mut skill_uses: BTreeMap<String, u32> = BTreeMap::new();
+    let mut responses: BTreeMap<String, u64> = BTreeMap::new();
     for ev in &events {
         // Codex prices a turn up to minutes later; it must not stretch the
         // turn's timing, so it is added to the latest turn as-is.
@@ -660,10 +662,12 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
             }
             Kind::TokenUsage { model, tokens } => {
                 turn.tokens += *tokens;
-                models
+                let m = models.entry(model.clone().unwrap_or_default()).or_default();
+                m.tokens += *tokens;
+                responses
                     .entry(model.clone().unwrap_or_default())
-                    .or_default()
-                    .tokens += *tokens;
+                    .and_modify(|n| *n += 1)
+                    .or_insert(1u64);
             }
             Kind::ToolResult {
                 tool,
@@ -728,6 +732,14 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
         apply_metrics_fallback(&points, &mut kpi, &mut models);
     }
     kpi.cache_hit_rate = kpi.tokens.cache_hit_rate();
+    // Codex has no per-request log for model calls; count its responses.
+    for (model, n) in responses {
+        if let Some(m) = models.get_mut(&model)
+            && m.requests == 0
+        {
+            m.requests = n;
+        }
+    }
     models
         .retain(|_, m| m.requests > 0 || m.errors > 0 || m.tokens.total() > 0 || m.cost_usd > 0.0);
 
@@ -2180,6 +2192,7 @@ pub(crate) mod tests {
         );
         assert_eq!(s.kpi.tool_errors, 1);
         assert_eq!(s.kpi.api_requests, 1, "/models is not a model request");
+        assert_eq!(s.models["gpt-5.5-codex"].requests, 1);
         assert_eq!(s.kpi.ai_time_ms, 1000.0);
         let tools: Vec<_> = s.turns[0]
             .tools
@@ -2191,6 +2204,36 @@ pub(crate) mod tests {
             s.turns[0].started_at.to_rfc3339(),
             "2026-12-22T00:23:01+00:00"
         );
+    }
+
+    #[test]
+    fn codex_responses_count_as_model_requests() {
+        let (_dir, mut conn) = temp_db();
+        let run = NewRun {
+            agent: Agent::Codex,
+            ..sample_run("c1")
+        };
+        db::insert_run(&conn, &run).unwrap();
+        let kv = |k: &str, v: &str| json!({ "key": k, "value": { "stringValue": v } });
+        let response = |t: &str| {
+            json!({ "timeUnixNano": t, "attributes": [
+                kv("event.name", "codex.sse_event"),
+                kv("conversation.id", "conv"),
+                kv("model", "gpt-5.5-codex"),
+                kv("event.kind", "response.completed"),
+                kv("input_token_count", "100"),
+                kv("output_token_count", "10"),
+            ] })
+        };
+        // No codex.api_request for the model calls, only their responses.
+        store_logs(
+            &mut conn,
+            "c1",
+            Agent::Codex,
+            vec![response("5"), response("6")],
+        );
+        let d = run_detail(&conn, "c1").unwrap().unwrap();
+        assert_eq!(d.sessions[0].models["gpt-5.5-codex"].requests, 2);
     }
 
     #[test]
