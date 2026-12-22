@@ -291,10 +291,13 @@ devmem は、受け取れたときに限り、そのセッションの最後の�
 
 ---
 
-## 5. わかっていないこと・決めていないこと
+## 5. 決めたこと
+
+- **個人情報とコマンドは受信時に落とさない**（2026-12-22 決定）。両エージェントとも全レコードに `user.email` とアカウント ID が付く。Codex の `codex.tool_result` は `arguments`（シェルのコマンドやパッチの全文）と `output`（先頭 2048 バイト）を常に送ってくる。Claude Code も devmem が `OTEL_LOG_TOOL_DETAILS=1` を渡すので `tool_parameters` と `tool_input` を送ってくる。DB はローカルでしか使わないので、ELT の方針どおり生のまま保存する。プロンプト本文と応答本文は、両エージェントとも既定で伏せられたまま届く（devmem は `OTEL_LOG_USER_PROMPTS` を取り除く）。DB をほかの人に渡したり外に出したりするときは、これらが入っていることに気をつける。
+
+## 6. わかっていないこと・決めていないこと
 
 - **Claude Code の設定の優先順位**：`~/.claude/settings.json` の `env` に OTEL の変数がある場合に、devmem の環境変数が勝つかどうか。
-- **個人情報とコマンドの保存**：両エージェントとも、全レコードに `user.email` とアカウント ID が付く。コマンドについては、Codex の `codex.tool_result` が `arguments`（シェルのコマンドやパッチの全文）と `output`（先頭 2048 バイト）を常に送ってくる（止める設定は Codex に無い）。Claude Code も、devmem が `OTEL_LOG_TOOL_DETAILS=1` を渡しているので `tool_parameters` と `tool_input`（コマンドやファイルのパス）を送ってくる。devmem は ELT の方針で生のまま保存しているので、受信時に落とすかどうかは決めていない。
 - **Codex の AI 実稼働時間**：モデル応答の所要時間がログに無いので、Claude Code と同じ基準では比べられない。WebSocket のイベントや `ttft_ms` から近似するかどうかは決めていない。
 - **Codex のツールの二重計上**（3.4）。
 - **`codex.turn_cost` を受け取るか**：受け取るにはレシーバーを長く開けておく必要がある。また metrics（3.5）を devmem に向けるかどうかも決めていない。
