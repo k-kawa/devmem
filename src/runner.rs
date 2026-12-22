@@ -26,7 +26,8 @@ const RULE_FILES: &[&str] = &["CLAUDE.md", "AGENTS.md"];
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// Environment variables removed from the agent's environment so that global
-/// settings cannot redirect telemetry elsewhere or start logging prompt text.
+/// settings cannot redirect telemetry elsewhere or start sending prompt or
+/// response text (docs/otel-events.md 2.1).
 const ENV_REMOVE: &[&str] = &[
     "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
     "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
@@ -35,6 +36,9 @@ const ENV_REMOVE: &[&str] = &[
     "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
     "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
     "OTEL_LOG_USER_PROMPTS",
+    "OTEL_LOG_ASSISTANT_RESPONSES",
+    // Full API request/response bodies, i.e. prompts and responses.
+    "OTEL_LOG_RAW_API_BODIES",
 ];
 
 pub struct RunOptions {
@@ -191,6 +195,16 @@ pub fn worktree_snapshot(cwd: &Path, head: Option<&str>) -> Option<String> {
     git(cwd, &["stash", "create"]).or_else(|| head.map(str::to_owned))
 }
 
+/// Untracked, not ignored files (paths relative to the repository root).
+pub fn untracked_files(cwd: &Path) -> Vec<String> {
+    git(
+        cwd,
+        &["ls-files", "--others", "--exclude-standard", "--full-name"],
+    )
+    .map(|s| s.lines().map(str::to_owned).collect())
+    .unwrap_or_default()
+}
+
 /// `+added/-deleted` from `git diff --shortstat <base>`: the working tree's
 /// tracked files compared with `base` (a snapshot, a commit, or the empty
 /// tree when None).
@@ -289,6 +303,7 @@ async fn run_async(opts: RunOptions) -> Result<ExitCode> {
     let cwd = std::env::current_dir()?;
     let git = git_context(&cwd);
     let baseline = worktree_snapshot(&cwd, git.head.as_deref());
+    let untracked_at_start = untracked_files(&cwd);
     let rules = rules_info(git.root.as_deref(), &cwd);
     let run_id = uuid::Uuid::new_v4().to_string();
 
@@ -362,8 +377,12 @@ async fn run_async(opts: RunOptions) -> Result<ExitCode> {
     } else {
         (0, 0)
     };
-    // Without git we cannot tell whether anything changed, so keep the default.
-    let auto_plan = opts.mode.is_none() && git.root.is_some() && added + deleted == 0;
+    // New untracked files are changes too, though `git diff` does not count
+    // their lines. Without git we cannot tell, so keep the default mode.
+    let new_files = untracked_files(&cwd)
+        .iter()
+        .any(|f| !untracked_at_start.contains(f));
+    let auto_plan = opts.mode.is_none() && git.root.is_some() && added + deleted == 0 && !new_files;
     let run_status = if exit_signal(&status).is_some() {
         RunStatus::Aborted
     } else {
@@ -604,6 +623,15 @@ mod tests {
             std::fs::read_to_string(repo.join("a.txt")).unwrap(),
             "1\nchanged\n3\n4\n"
         );
+
+        // New files are not in the diff, so they are detected separately.
+        let before = untracked_files(&repo);
+        std::fs::write(repo.join("new.rs"), "fn main() {}\n").unwrap();
+        assert_eq!(diff_stat(&repo, Some(&snapshot)), (1, 0));
+        let after = untracked_files(&repo);
+        assert!(before.is_empty());
+        assert_eq!(after, ["new.rs"]);
+        std::fs::remove_file(repo.join("new.rs")).unwrap();
 
         // A clean tree uses HEAD; no commits means no snapshot.
         run(&["checkout", "--", "a.txt"]);

@@ -1678,19 +1678,32 @@ pub struct RunDetail {
     pub sessions: Vec<Session>,
 }
 
+/// One run with its sessions and their struggle reasons (which need the
+/// agent's sessions of the 30 days before, so a Dataset is loaded).
 pub fn run_detail(conn: &Connection, run_id: &str) -> Result<Option<RunDetail>> {
     let Some(run) = db::get_run(conn, run_id)? else {
         return Ok(None);
     };
-    let rows = db::events_for_runs(conn, &[run_id])?;
-    let sessions = build_sessions(&run, &rows);
+    let to = run.started_at + Duration::seconds(1);
+    let ds = Dataset::load(conn, run.started_at, to, None)?;
+    let sessions = ds
+        .sessions
+        .into_iter()
+        .filter(|s| s.run_id == run_id)
+        .collect();
     Ok(Some(RunDetail { run, sessions }))
 }
 
 /// `[devmem] ■ Saved: 6 turns · AI 2m14s · cache 84% · +42/-11 lines · $0.18`
 pub fn run_summary_line(conn: &Connection, run_id: &str) -> Result<String> {
-    let Some(detail) = run_detail(conn, run_id)? else {
+    // Struggle reasons are not shown here, so skip the baseline.
+    let Some(run) = db::get_run(conn, run_id)? else {
         anyhow::bail!("run {run_id} not found");
+    };
+    let rows = db::events_for_runs(conn, &[run_id])?;
+    let detail = RunDetail {
+        sessions: build_sessions(&run, &rows),
+        run,
     };
     let k = Kpis::compute([&detail.run], &detail.sessions);
     Ok(format!(
@@ -1945,6 +1958,9 @@ pub(crate) mod tests {
         let ds = load_all(&conn);
         let s = &ds.sessions[0];
         assert_eq!(s.kpi.max_error_streak, Some(("Bash".into(), 4)));
+        // The per-run timeline carries the same reasons.
+        let d = run_detail(&conn, "r1").unwrap().unwrap();
+        assert_eq!(d.sessions[0].reasons, s.reasons);
         let labels: Vec<&str> = s.reasons.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             labels,

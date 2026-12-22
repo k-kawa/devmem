@@ -166,7 +166,7 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
    * 起動時の作業ツリーの控え（`git stash create`。作業ツリーとインデックスは変えない。きれいなら `HEAD`）に対して `git diff --shortstat` を実行して `lines_added` / `lines_deleted` を、`HEAD` から `end_commit` を取得し、`runs` を `status = 'completed'`, `ended_at = CURRENT_TIMESTAMP` に更新する。
    * 変更行数が `0` かつ `--mode` 未指定の場合は、自動で `mode = 'plan'` として保存する。Git 管理外では変更の有無が分からないため、自動判定せず既定値（`edit`）のままにする。
    * 子プロセスがシグナルで終了した場合は `status = 'aborted'`、それ以外は `completed` とする。
-   * 起動前から残っていた未コミットの変更はエージェントの変更として数えない（数えると、調べものだけの Run が `plan` にならない）。起動時にコミットがなかった場合は、空ツリー（`4b825dc6…`）を基準にする。未追跡ファイルは数えない。
+   * 起動前から残っていた未コミットの変更はエージェントの変更として数えない（数えると、調べものだけの Run が `plan` にならない）。未追跡のファイルは行数には数えないが、起動時に無かった未追跡のファイル（`git ls-files --others --exclude-standard`）が増えていれば、変更ありとして `plan` にしない。起動時にコミットがなかった場合は、空ツリー（`4b825dc6…`）を基準にする。未追跡ファイルは数えない。
    * 終了時に `raw_otel_events` から該当 `run_id` の簡易集計を行い、1行サマリーを表示する：
 
      ```text
@@ -177,7 +177,7 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 
 グローバル設定ファイルを一切書き換えない設計とし、並列起動時の競合を完全に防ぐ。
 
-ユーザーの環境に残っている信号別の宛先・プロトコル（`OTEL_EXPORTER_OTLP_{LOGS,METRICS,TRACES}_{ENDPOINT,PROTOCOL}`）と `OTEL_LOG_USER_PROMPTS` は、子プロセスの環境から取り除く（宛先が上書きされたり、プロンプト本文が届いたりしないようにする）。
+ユーザーの環境に残っている信号別の宛先・プロトコル（`OTEL_EXPORTER_OTLP_{LOGS,METRICS,TRACES}_{ENDPOINT,PROTOCOL}`）と、本文を送らせる `OTEL_LOG_USER_PROMPTS` / `OTEL_LOG_ASSISTANT_RESPONSES` / `OTEL_LOG_RAW_API_BODIES`（API のリクエストとレスポンスの全文）は、子プロセスの環境から取り除く（宛先が上書きされたり、プロンプトや応答の本文が届いたりしないようにする）。
 
 | エージェント | 起動コマンドと注入設定 | 備考 |
 | :--- | :--- | :--- |
