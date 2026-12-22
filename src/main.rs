@@ -6,10 +6,11 @@ mod db;
 mod otel;
 mod report;
 mod runner;
+mod stats;
 
 use std::process::ExitCode;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use db::{Category, Mode};
@@ -118,9 +119,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let conn = db::open_default()?;
             report::report(&conn, days, project.as_deref())?;
         }
-        Command::Stats { .. } => {
-            bail!("not implemented yet")
-        }
+        Command::Stats { port, open } => stats::serve(port, open)?,
     }
     Ok(ExitCode::SUCCESS)
 }

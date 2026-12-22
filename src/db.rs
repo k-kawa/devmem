@@ -385,6 +385,13 @@ pub fn list_runs(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Distinct project names, alphabetically.
+pub fn list_projects(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT DISTINCT project FROM runs ORDER BY project")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 // ---------------------------------------------------------------------------
 // raw_otel_events
 // ---------------------------------------------------------------------------

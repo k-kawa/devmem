@@ -104,7 +104,8 @@ enum Kind {
     ApiRequest {
         model: Option<String>,
         tokens: Tokens,
-        cost_usd: f64,
+        /// None when the agent does not report cost (Codex).
+        cost_usd: Option<f64>,
         duration_ms: f64,
     },
     ApiError {
@@ -224,7 +225,7 @@ fn kind_of(short: &str, attrs: Option<&Value>) -> Kind {
         "api_request" => Kind::ApiRequest {
             model: model(),
             tokens: tokens_from(attrs),
-            cost_usd: attr_f64(attrs, "cost_usd").unwrap_or(0.0),
+            cost_usd: attr_f64(attrs, "cost_usd"),
             duration_ms: attr_f64(attrs, "duration_ms").unwrap_or(0.0),
         },
         "api_error" => Kind::ApiError { model: model() },
@@ -485,6 +486,9 @@ pub struct SessionKpi {
     pub max_error_streak: Option<(String, u32)>,
     /// True when tokens/cost came from metrics because logs had none.
     pub from_metrics: bool,
+    /// False when the agent reported no cost at all (Codex): `cost_usd` is
+    /// then unknown rather than zero and is left out of cost averages.
+    pub cost_reported: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -547,6 +551,7 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
     let mut turns: Vec<Turn> = Vec::new();
     let mut models: BTreeMap<String, ModelStat> = BTreeMap::new();
     let mut last_time: Option<i64> = None;
+    let mut cost_reported = false;
     for ev in &events {
         let is_prompt = matches!(ev.kind, Kind::UserPrompt);
         // A prompt opens a new turn, except that events seen before the first
@@ -574,6 +579,8 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
                 cost_usd,
                 duration_ms,
             } => {
+                cost_reported |= cost_usd.is_some();
+                let cost_usd = cost_usd.unwrap_or(0.0);
                 turn.api_requests += 1;
                 turn.tokens += *tokens;
                 turn.cost_usd += cost_usd;
@@ -630,6 +637,7 @@ fn build_session(run: &Run, session_id: Option<String>, rows: &[&RawEvent]) -> O
 
     let mut kpi = SessionKpi {
         turns: turns.len() as u32,
+        cost_reported,
         ..Default::default()
     };
     let mut streaks: HashMap<&str, u32> = HashMap::new();
@@ -697,6 +705,7 @@ fn apply_metrics_fallback(
         return;
     }
     kpi.from_metrics = true;
+    kpi.cost_reported = !cost.is_empty();
     kpi.cost_usd = cost.values().sum();
     let get = |k: &str| tokens.get(k).copied().unwrap_or(0.0).max(0.0) as u64;
     kpi.tokens = Tokens {
@@ -864,10 +873,6 @@ impl Dataset {
             .iter()
             .filter(move |s| ids.contains(s.run_id.as_str()))
     }
-
-    pub fn run(&self, id: &str) -> Option<&Run> {
-        self.runs.iter().find(|r| r.id == id)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -882,6 +887,8 @@ pub struct Kpis {
     pub turns: u64,
     pub avg_turns: Option<f64>,
     pub cost_usd: f64,
+    /// Sessions whose agent reported cost; the denominator of the cost average.
+    pub cost_sessions: usize,
     pub avg_cost_per_session: Option<f64>,
     pub tokens: Tokens,
     pub cache_hit_rate: Option<f64>,
@@ -916,6 +923,7 @@ impl Kpis {
             k.sessions += 1;
             k.turns += u64::from(sk.turns);
             k.cost_usd += sk.cost_usd;
+            k.cost_sessions += usize::from(sk.cost_reported);
             k.tokens += sk.tokens;
             k.struggles += usize::from(s.is_struggle());
             k.interventions += u64::from(sk.interventions);
@@ -929,7 +937,8 @@ impl Kpis {
         let n = k.sessions as f64;
         if k.sessions > 0 {
             k.avg_turns = Some(k.turns as f64 / n);
-            k.avg_cost_per_session = Some(k.cost_usd / n);
+            k.avg_cost_per_session =
+                (k.cost_sessions > 0).then(|| k.cost_usd / k.cost_sessions as f64);
             k.struggle_rate = Some(k.struggles as f64 / n);
         }
         k.cache_hit_rate = k.tokens.cache_hit_rate();
@@ -1089,16 +1098,19 @@ pub fn turn_bands(ds: &Dataset) -> Vec<BandStat> {
     BANDS
         .iter()
         .map(|&(band, lo, hi)| {
-            let (mut turns, mut tokens, mut cost, mut calls, mut errors) =
-                (0u64, 0u64, 0.0, 0u64, 0u64);
-            for t in ds
+            let (mut turns, mut tokens, mut cost, mut cost_turns, mut calls, mut errors) =
+                (0u64, 0u64, 0.0, 0u64, 0u64, 0u64);
+            for (s, t) in ds
                 .sessions_in_range()
-                .flat_map(|s| &s.turns)
-                .filter(|t| t.index >= lo && t.index <= hi)
+                .flat_map(|s| s.turns.iter().map(move |t| (s, t)))
+                .filter(|(_, t)| t.index >= lo && t.index <= hi)
             {
                 turns += 1;
                 tokens += t.tokens.total();
-                cost += t.cost_usd;
+                if s.kpi.cost_reported {
+                    cost += t.cost_usd;
+                    cost_turns += 1;
+                }
                 calls += t.tools.len() as u64;
                 errors += u64::from(t.tool_errors);
             }
@@ -1107,7 +1119,7 @@ pub fn turn_bands(ds: &Dataset) -> Vec<BandStat> {
                 first_turn: lo,
                 turns,
                 avg_tokens: (turns > 0).then(|| tokens as f64 / turns as f64),
-                avg_cost_usd: (turns > 0).then(|| cost / turns as f64),
+                avg_cost_usd: (cost_turns > 0).then(|| cost / cost_turns as f64),
                 tool_calls: calls,
                 tool_errors: errors,
                 error_rate: ratio(errors, calls),
@@ -1214,9 +1226,15 @@ pub fn plan_vs_edit(ds: &Dataset) -> PlanVsEdit {
         let avg =
             |f: &dyn Fn(&Kpis) -> f64| (!ks.is_empty()).then(|| ks.iter().map(f).sum::<f64>() / n);
         let rates: Vec<f64> = ks.iter().filter_map(|k| k.tool_error_rate).collect();
+        let costs: Vec<f64> = ks
+            .iter()
+            .filter(|k| k.cost_sessions > 0)
+            .map(|k| k.cost_usd)
+            .collect();
         WorkStats {
             works: ks.len(),
-            avg_cost_usd: avg(&|k| k.cost_usd),
+            avg_cost_usd: (!costs.is_empty())
+                .then(|| costs.iter().sum::<f64>() / costs.len() as f64),
             avg_turns: avg(&|k| k.turns as f64),
             avg_interventions: avg(&|k| k.interventions as f64),
             avg_tool_error_rate: (!rates.is_empty())
@@ -1580,7 +1598,11 @@ pub fn run_summary_line(conn: &Connection, run_id: &str) -> Result<String> {
         fmt_pct0(k.cache_hit_rate),
         k.lines_added,
         k.lines_deleted,
-        fmt_usd(k.cost_usd),
+        if k.cost_sessions > 0 {
+            fmt_usd(k.cost_usd)
+        } else {
+            "$—".into()
+        },
     ))
 }
 
@@ -1909,6 +1931,14 @@ pub(crate) mod tests {
         assert_eq!(s.kpi.interventions, 1);
         assert_eq!(s.kpi.tool_errors, 1);
         assert_eq!(s.kpi.ai_time_ms, 1000.0);
+        assert!(!s.kpi.cost_reported);
+        let k = Kpis::compute([&d.run], &d.sessions);
+        assert_eq!(k.avg_cost_per_session, None, "unknown cost is not $0");
+        assert!(
+            run_summary_line(&conn, "c1")
+                .unwrap()
+                .ends_with("lines · $—")
+        );
     }
 
     #[test]

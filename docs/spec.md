@@ -14,7 +14,7 @@
 ### 1.2 設計方針（決定事項）
 
 * **スコープの徹底集中**：自作の長期記憶MCPサーバー等は持たず、**「計測・可視化・振り返り（改善支援）」の1点に特化**する。
-* **単一バイナリ（Zero Runtime Dependency）**：Rust製バイナリ `~/.local/bin/devmem` 1個のみで全機能を提供する。WebダッシュボードのHTML/CSS/JSもバイナリ内に埋め込む（`include_str!`）。
+* **単一バイナリ（Zero Runtime Dependency）**：Rust製バイナリ `~/.local/bin/devmem` 1個のみで全機能を提供する。Webダッシュボード（`web/` の React + TypeScript）は `cargo build` 時に `build.rs` が 1 枚の HTML にビルドし、バイナリ内に埋め込む（`include_str!`）。Node.js が要るのはビルド時だけで、実行時の依存は増やさない。
 * **透過ランチャー ＋ 内蔵OTLPレシーバー（脱ACP・常駐不要）**：
   * ACPクライアントは自作せず、`devmem run <agent>` が**素の本家CLIを標準入出力継承（`Stdio::inherit()`）でそのまま起動**する。本家TUIのUX（Diff表示・画像貼り付け・Plan切替・`/clear` 等）を100%維持する。
   * 同一プロセス内で **`127.0.0.1:0`（ランダム空きポート）のOTLP/HTTP JSONレシーバー** を起動し、子プロセス終了と同時に閉じる。常駐デーモン不要かつ、複数ターミナルでの並列起動もポート競合ゼロで安全に動作する。
@@ -211,7 +211,7 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 * **ターン**：`user_prompt` が新しいターンを始める。最初の `user_prompt` より前のイベント（`codex.conversation_starts` など）は 1 ターン目に含める。プロンプトのないセッションは 1 ターンとして数える。
 * **エージェント別の正規化**：
   * Claude Code：`api_request` の `input_tokens` / `output_tokens` / `cache_read_tokens` / `cache_creation_tokens` / `cost_usd` / `duration_ms`。
-  * Codex：トークンは `codex.sse_event`（`event.kind = response.completed`）の `input_token_count` / `cached_token_count` / `output_token_count` から取る（`codex.*token_usage` 形式のイベントも同じ扱い）。OpenAI 方式では入力にキャッシュ分が含まれるため、`input = input_token_count - cached_token_count`、`cache_read = cached_token_count` に直してキャッシュヒット率の式を揃える。Codex は `cost_usd` を出さないため、コストは `$0` として扱う。
+  * Codex：トークンは `codex.sse_event`（`event.kind = response.completed`）の `input_token_count` / `cached_token_count` / `output_token_count` から取る（`codex.*token_usage` 形式のイベントも同じ扱い）。OpenAI 方式では入力にキャッシュ分が含まれるため、`input = input_token_count - cached_token_count`、`cache_read = cached_token_count` に直してキャッシュヒット率の式を揃える。Codex は `cost_usd` を出さないため、コストは `$0` ではなく**不明**として扱う（`SessionKpi.cost_reported = false`）。コストの平均（セッションあたり、ターン番号帯ごと、作業ごと）は、コストを報告したセッションだけで割る（`Kpis.cost_sessions`）。表示は `$—`。
   * 人間の介入：`tool_decision` の `source` が `user` で始まるもの（Claude: `user_temporary` / `user_permanent` / `user_reject` / `user_abort`、Codex: `user`）。拒否は Claude の `user_reject` と Codex の人間による `denied`、中断は `user_abort` と `abort`。
   * MCP / スキル：ツール名 `mcp__<server>__<tool>`、または `tool_parameters`（`OTEL_LOG_TOOL_DETAILS=1`）の `mcp_server_name` / `mcp_tool_name` / `skill_name` から判別する。
 * **ツール連続エラー**：ツールごとに失敗の連続を数える。間に別のツールの呼び出しが挟まっても連続は切れず、同じツールの成功で切れる。
@@ -227,11 +227,22 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 
 ## 6. `devmem stats`（埋め込みWebダッシュボード）仕様
 
-* `axum` で `127.0.0.1:<port>`（デフォルト `8787`）にバインドし、`src/dashboard.html` を `include_str!` でバイナリ内に埋め込む。
+* `axum` で `127.0.0.1:<port>`（デフォルト `8787`）にバインドする。`Host` ヘッダーが `127.0.0.1:<port>` / `localhost:<port>` / `[::1]:<port>` 以外のリクエストは `403` にする（DNS リバインディング対策）。
+* API は毎回 DB を開き直して生データから集計する（ELT。キャッシュや集計テーブルは持たない）。
+* `from` / `to` は `YYYY-MM-DD`（ローカル日付。`to` はその日を含む）か RFC 3339。省略時は直近 30 日。
+
+### 6.0 フロントエンドの構成とビルド
+
+* `web/` に Vite + React + TypeScript のプロジェクトを置く。`vite-plugin-singlefile` で JS / CSS を 1 枚の `index.html` に入れる。
+* `build.rs` が `cargo build` のたびに（`web/` が変わったときだけ）`npm ci`（`node_modules` が無いか lockfile より古いとき）と `npm run build`（`tsc --noEmit && vite build`）を走らせ、`$OUT_DIR/web/index.html` に出力する。`src/stats.rs` はこれを `include_str!(concat!(env!("OUT_DIR"), "/web/index.html"))` で埋め込む。
+* 環境変数 `DEVMEM_SKIP_WEB_BUILD=1` ならフロントのビルドを飛ばし、代わりの案内ページを埋め込む（Rust だけを素早く回すとき、Node.js がない環境）。
+* グラフは外部ライブラリを使わず、SVG の React コンポーネントとして書く。グラフには必ずホバーの読み取り（キーボードでも）と「表で見る」の表を付ける。色は系列（エージェント・モード）ごとに固定し、順位で塗り替えない。2 つの尺度は 2 つのグラフに分け、二軸にしない。
+* 開発中は `devmem stats` を起動したまま `cd web && npm run dev` で `/api` をプロキシして使える。テストは `npm test`（vitest）。
 
 ### 6.1 API エンドポイント
 
-* `GET /` — 埋め込みの `dashboard.html`
+* `GET /` — 埋め込みのダッシュボード
+* `GET /api/projects` — プロジェクト名の一覧（絞り込み用）
 * `GET /api/summary` — クエリ: `from`, `to`, `project?`, `group_by=agent|mode|project|rules_hash`
 * `GET /api/timeseries` — クエリ: `granularity=day|week`, `from`, `to`, `group_by=agent|mode|none`（`annotations` のマーカー一覧も同時返却）
 * `GET /api/struggles` — 沼り検知フラグが付いたセッション一覧（理由タグ付き）
@@ -242,6 +253,7 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 * `GET /api/models` — モデル別トークン内訳・概算コスト
 * `GET /api/tools` — ツール・MCPサーバー・スキル別の利用回数・エラー率・所要時間
 * `GET /api/annotations` / `POST /api/annotations` / `DELETE /api/annotations/:id` — 実験アノテーションの参照・追加・削除
+* `GET /api/before-after` — クエリ: `from`, `to`, `project?`, `window=days:N|sessions:N`（既定 `days:7`）。期間内の境界（`annotations` と `rules_hash` の変更）ごとの前後 KPI
 
 ### 6.2 画面構成（タブ）
 
@@ -294,4 +306,4 @@ CREATE INDEX IF NOT EXISTS idx_annotations_created_at ON annotations(created_at)
 1. **Step 1（土台）**: `Cargo.toml`, `src/main.rs`, `src/db.rs`（`runs`, `raw_otel_events`, `annotations` テーブルとマイグレーション）
 2. **Step 2（計測コア）**: `src/otel.rs`（`axum` 内蔵OTLP/HTTP JSONレシーバー）、`src/runner.rs`（`devmem run claude|codex` 透過ランチャー・Git＆ルールファイルハッシュ取得・終了サマリー）
 3. **Step 3（集計エンジン＆CLIレポート）**: `src/analytics.rs`（OTelログ集計・沼り検知・コンテキスト衛生・Before/After比較）、`src/report.rs`（`devmem report` / `devmem note` / `devmem prune`）
-4. **Step 4（Webダッシュボード）**: `src/stats.rs`（APIエンドポイント）と `src/dashboard.html`（4タブ構成の埋め込みUI）
+4. **Step 4（Webダッシュボード）**: `src/stats.rs`（APIエンドポイント）、`web/`（React + TypeScript の 4 タブ構成の UI）と `build.rs`（ビルドと埋め込み）

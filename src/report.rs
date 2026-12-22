@@ -135,7 +135,11 @@ pub fn render(ds: &Dataset, prev: &Kpis, days: u32) -> String {
             s.agent,
             s.project,
             s.kpi.turns,
-            fmt_usd(s.kpi.cost_usd),
+            if s.kpi.cost_reported {
+                fmt_usd(s.kpi.cost_usd)
+            } else {
+                "$—".into()
+            },
         );
     }
 
