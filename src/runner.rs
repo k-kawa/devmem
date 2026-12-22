@@ -190,9 +190,21 @@ pub fn git_context(cwd: &Path) -> GitContext {
 /// that were already uncommitted are not attributed to the agent.
 /// `git stash create` stores a commit object without touching the index or
 /// working tree, and prints nothing when the tree is clean (then: HEAD).
+/// The identity is fixed so it also works where git has none configured.
 pub fn worktree_snapshot(cwd: &Path, head: Option<&str>) -> Option<String> {
     head?;
-    git(cwd, &["stash", "create"]).or_else(|| head.map(str::to_owned))
+    git(
+        cwd,
+        &[
+            "-c",
+            "user.name=devmem",
+            "-c",
+            "user.email=devmem@localhost",
+            "stash",
+            "create",
+        ],
+    )
+    .or_else(|| head.map(str::to_owned))
 }
 
 /// Untracked, not ignored files (paths relative to the repository root).
