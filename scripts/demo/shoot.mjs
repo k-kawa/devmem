@@ -1,14 +1,17 @@
 // Takes the README screenshots (docs/images/) of a running `devmem stats`.
 //
-//   python3 scripts/demo/seed_demo.py /tmp/demo.db target/release/devmem
-//   mkdir -p /tmp/demo-home/.claude/skills/pdf && echo '{"mcpServers":{"github":{}}}' > /tmp/demo-home/.claude.json
-//   HOME=/tmp/demo-home DEVMEM_DB=/tmp/demo.db target/release/devmem stats --port 8794 &
-//   npm install --no-save puppeteer-core     # in a scratch directory
-//   node shoot.mjs http://127.0.0.1:8794/ docs/images light
-//   node shoot.mjs http://127.0.0.1:8794/ /tmp/dark dark   # then copy overview-dark.png
+// From the repository root:
 //
-// HOME is pointed at a fake directory because the dashboard lists the MCP
-// servers and skills configured there. CHROME_PATH overrides the browser.
+//   cargo build --release
+//   python3 scripts/demo/seed_demo.py /tmp/demo.db target/release/devmem /tmp/demo-home
+//   HOME=/tmp/demo-home DEVMEM_DB=/tmp/demo.db target/release/devmem stats --port 8794 &
+//   npm install --prefix scripts/demo --no-save puppeteer-core
+//   node scripts/demo/shoot.mjs http://127.0.0.1:8794/ docs/images light
+//   node scripts/demo/shoot.mjs http://127.0.0.1:8794/ /tmp/dark dark   # then copy overview-dark.png
+//
+// HOME is pointed at the fake directory written by seed_demo.py because the
+// dashboard lists the MCP servers and skills configured there. CHROME_PATH
+// overrides the browser.
 import puppeteer from "puppeteer-core";
 
 const [base, out, scheme = "light"] = process.argv.slice(2);

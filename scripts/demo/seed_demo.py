@@ -2,11 +2,19 @@
 # README screenshots: 45 days of runs, a CLAUDE.md change 14 days ago after
 # which sessions get cheaper and struggle less, and a few struggled sessions.
 # The output is deterministic (fixed random seed), relative to today.
-# Usage: python3 seed_demo.py <db path> <devmem binary>  (see shoot.mjs)
-import json, random, sqlite3, subprocess, sys, uuid
+# It also writes a fake HOME with made-up MCP servers and skills, since the
+# dashboard lists the ones configured in HOME.
+# Usage: python3 seed_demo.py <db path> <devmem binary> <fake home>  (see shoot.mjs)
+import json, os, random, sqlite3, subprocess, sys, uuid
 from datetime import datetime, timedelta, timezone
 
-db, binary = sys.argv[1], sys.argv[2]
+db, binary, home = sys.argv[1], sys.argv[2], sys.argv[3]
+for skill in ["pdf", "db-migrate", "release-notes"]:
+    os.makedirs(f"{home}/.claude/skills/{skill}", exist_ok=True)
+    open(f"{home}/.claude/skills/{skill}/SKILL.md", "w").write(f"---\nname: {skill}\n---\n")
+open(f"{home}/.claude.json", "w").write(json.dumps({"mcpServers": {"github": {}, "linear": {}, "postgres": {}}}))
+os.makedirs(f"{home}/.codex", exist_ok=True)
+open(f"{home}/.codex/config.toml", "w").write('[mcp_servers.docs]\ncommand = "docs-mcp"\n')
 # Create the schema (all migrations) through devmem itself.
 subprocess.run([binary, "prune", "--older-than", "9999"], env={"DEVMEM_DB": db, "HOME": "/tmp"}, check=True, capture_output=True)
 c = sqlite3.connect(db)
