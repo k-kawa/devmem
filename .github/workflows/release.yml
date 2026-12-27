@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # Builds the binaries without publishing, to try changes to this workflow.
+  # Only does something when run on a tag, because the build uses macOS machines.
   workflow_dispatch:
 
 permissions:
@@ -12,6 +12,7 @@ permissions:
 jobs:
   build:
     name: Build (${{ matrix.target }})
+    if: github.ref_type == 'tag'
     strategy:
       fail-fast: false
       matrix:
