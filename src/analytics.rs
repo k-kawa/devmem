@@ -50,7 +50,7 @@ impl Tokens {
     /// cache_read / (input + cache_read + cache_creation)
     pub fn cache_hit_rate(&self) -> Option<f64> {
         let denom = self.input + self.cache_read + self.cache_creation;
-        (denom > 0).then(|| self.cache_read as f64 / denom as f64)
+        (denom > 0).then_some(self.cache_read as f64 / denom as f64)
     }
 }
 
@@ -64,7 +64,7 @@ impl std::ops::AddAssign for Tokens {
 }
 
 fn ratio(num: u64, denom: u64) -> Option<f64> {
-    (denom > 0).then(|| num as f64 / denom as f64)
+    (denom > 0).then_some(num as f64 / denom as f64)
 }
 
 fn nanos_to_time(ns: i64) -> DateTime<Utc> {
@@ -1027,7 +1027,7 @@ impl Kpis {
         if k.sessions > 0 {
             k.avg_turns = Some(k.turns as f64 / n);
             k.avg_cost_per_session =
-                (k.cost_sessions > 0).then(|| k.cost_usd / k.cost_sessions as f64);
+                (k.cost_sessions > 0).then_some(k.cost_usd / k.cost_sessions as f64);
             k.struggle_rate = Some(k.struggles as f64 / n);
         }
         k.cache_hit_rate = k.tokens.cache_hit_rate();
@@ -1207,8 +1207,8 @@ pub fn turn_bands(ds: &Dataset) -> Vec<BandStat> {
                 band,
                 first_turn: lo,
                 turns,
-                avg_tokens: (turns > 0).then(|| tokens as f64 / turns as f64),
-                avg_cost_usd: (cost_turns > 0).then(|| cost / cost_turns as f64),
+                avg_tokens: (turns > 0).then_some(tokens as f64 / turns as f64),
+                avg_cost_usd: (cost_turns > 0).then_some(cost / cost_turns as f64),
                 tool_calls: calls,
                 tool_errors: errors,
                 error_rate: ratio(errors, calls),
@@ -1564,7 +1564,7 @@ pub fn tools(ds: &Dataset) -> Vec<ToolRow> {
             calls,
             errors,
             error_rate: ratio(errors, calls),
-            avg_duration_ms: (calls > 0).then(|| dur / calls as f64),
+            avg_duration_ms: (calls > 0).then_some(dur / calls as f64),
             sessions: sessions.len(),
         })
         .collect();
